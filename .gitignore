@@ -1,0 +1,24 @@
+# Python & virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Generated customer contracts & logs (contains personal data)
+output/
+
+# Large binary driver installers
+drivers/*.zip
+drivers/*.exe
+drivers/*.msi
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# OS & Office temp files
+.DS_Store
+Thumbs.db
+~$*.docx
+~$*.DOCX

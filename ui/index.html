@@ -1,0 +1,1664 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quét CCCD &amp; Xuất Phiếu — Zebra DS9308</title>
+  <style>
+    :root {
+      --bg: #FAF8F5;
+      --surface: #FFFFFF;
+      --surface-soft: #F5F1EB;
+      --border: #E7E2D8;
+      --border-strong: #D6CEBF;
+      --text: #221F1A;
+      --text-muted: #6C6458;
+      --accent: #9A6B2F;
+      --accent-hover: #7E5623;
+      --accent-soft: #F4ECE1;
+      --ok: #15803D;
+      --ok-soft: #DCFCE7;
+      --warn: #B45309;
+      --warn-soft: #FEF3C7;
+      --err: #B91C1C;
+      --err-soft: #FEE2E2;
+      --radius: 12px;
+      --radius-sm: 8px;
+      --shadow: 0 1px 3px rgba(34, 31, 26, 0.05), 0 4px 16px rgba(34, 31, 26, 0.03);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    .app {
+      display: grid;
+      grid-template-columns: 248px 1fr;
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 20px 14px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 4px 8px 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #B3813E, #8B5E25);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 15px;
+      flex-shrink: 0;
+      box-shadow: 0 2px 6px rgba(154, 107, 47, 0.28);
+    }
+
+    .brand-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--text);
+    }
+
+    .brand-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+
+    .nav-btn {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+
+    .nav-btn svg { width: 18px; height: 18px; flex-shrink: 0; }
+    .nav-btn:hover { background: var(--surface-soft); color: var(--text); }
+    .nav-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+      border-color: #E7D6BE;
+      font-weight: 600;
+    }
+
+    .sidebar-status {
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 3px 0;
+    }
+
+    .status-label { color: var(--text-muted); }
+
+    .dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      margin-right: 5px;
+      vertical-align: middle;
+    }
+    .dot.idle { background: #A8A095; }
+    .dot.wait { background: var(--warn); }
+    .dot.ok { background: var(--ok); }
+    .dot.err { background: var(--err); }
+
+    /* Main Content */
+    .main {
+      padding: 24px 28px 36px;
+      max-width: 1120px;
+      width: 100%;
+    }
+
+    .page-header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+
+    .page-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .page-desc {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Cards & Grids */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+    }
+
+    .card + .card, .section-gap { margin-top: 16px; }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .card-title {
+      font-size: 14.5px;
+      font-weight: 650;
+      color: var(--text);
+    }
+
+    .card-sub {
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge.idle { background: var(--surface-soft); color: var(--text-muted); }
+    .badge.wait { background: var(--warn-soft); color: var(--warn); }
+    .badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .badge.err { background: var(--err-soft); color: var(--err); }
+    .badge.accent { background: var(--accent-soft); color: var(--accent-hover); }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: var(--surface-soft); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-danger {
+      background: var(--err-soft);
+      border-color: #FECACA;
+      color: var(--err);
+    }
+    .btn-danger:hover:not(:disabled) { background: #FEE0E0; }
+
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    /* Live Status Banner */
+    .live-line {
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--text);
+      min-height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .live-line.ok { background: #F0FDF4; border-color: #BBF7D0; color: var(--ok); }
+    .live-line.wait { background: #FFFBEB; border-color: #FDE68A; color: var(--warn); }
+    .live-line.err { background: #FEF2F2; border-color: #FECACA; color: var(--err); }
+
+    /* Camera Box */
+    .camera-wrap {
+      margin-top: 12px;
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #1C1A17;
+      display: none;
+      position: relative;
+      aspect-ratio: 16 / 9;
+    }
+    .camera-wrap.visible { display: block; }
+    .camera-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    /* Customer Card */
+    .customer-empty {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--text-muted);
+      background: var(--surface-soft);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+    }
+
+    .customer-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+
+    .customer-name {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--text);
+    }
+
+    .customer-cccd {
+      font-size: 13.5px;
+      color: var(--accent-hover);
+      font-weight: 600;
+      margin-top: 2px;
+    }
+
+    .info-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px 18px;
+    }
+    .info-item.span-3 { grid-column: span 3; }
+
+    .info-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      margin-bottom: 2px;
+    }
+    .info-value {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    /* Collapsible details */
+    details.manual-box {
+      margin-top: 16px;
+    }
+    details.manual-box summary {
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-muted);
+      user-select: none;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    details.manual-box summary:hover { color: var(--text); }
+    details.manual-box[open] summary { margin-bottom: 10px; color: var(--text); }
+
+    .manual-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    /* Inputs */
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .field .hint {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    input[type="text"],
+    input[type="number"],
+    input[type="search"],
+    select {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    input:focus, select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(154, 107, 47, 0.12);
+    }
+
+    /* Toggle Switch */
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 40px;
+      height: 22px;
+      flex-shrink: 0;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: #CFC7BA;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.18s;
+    }
+    .slider::before {
+      content: "";
+      position: absolute;
+      height: 16px;
+      width: 16px;
+      left: 3px;
+      bottom: 3px;
+      background: #fff;
+      border-radius: 50%;
+      transition: transform 0.18s;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+    }
+    .switch input:checked + .slider { background: var(--accent); }
+    .switch input:checked + .slider::before { transform: translateX(18px); }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th {
+      text-align: left;
+      padding: 10px 12px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--border);
+      font-size: 11.5px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.035em;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: #FCFAF7; }
+
+    /* Log list */
+    .log-list {
+      max-height: 185px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .log-item {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      font-size: 12.5px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: var(--surface-soft);
+    }
+    .log-time { color: var(--text-muted); font-size: 11.5px; flex-shrink: 0; }
+    .log-item.ok { background: #F0FDF4; color: #166534; }
+    .log-item.warn { background: #FFFBEB; color: #92400E; }
+    .log-item.err { background: #FEF2F2; color: #991B1B; }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .form-grid .span-2 { grid-column: span 2; }
+
+    /* Toast */
+    .toast-container {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 999;
+    }
+    .toast {
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: #221F1A;
+      color: #fff;
+      font-size: 13px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+      max-width: 360px;
+      animation: fadeUp 0.18s ease-out;
+    }
+    .toast.ok { background: #14532D; }
+    .toast.err { background: #991B1B; }
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    code.kw {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid #E7D6BE;
+      white-space: nowrap;
+    }
+
+    .sample-box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.75;
+      color: var(--text);
+      white-space: pre-wrap;
+      margin-bottom: 16px;
+    }
+
+    @media (max-width: 900px) {
+      .app { grid-template-columns: 1fr; }
+      .sidebar {
+        position: static;
+        height: auto;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .nav { flex-direction: row; flex-wrap: wrap; }
+      .nav-btn { width: auto; }
+      .grid-2, .form-grid, .info-grid { grid-template-columns: 1fr; }
+      .info-item.span-3, .form-grid .span-2 { grid-column: span 1; }
+      .main { padding: 18px 16px 28px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">QR</div>
+        <div>
+          <div class="brand-title">Quét CCCD &amp; Phiếu</div>
+          <div class="brand-sub">Zebra DS9308 · USB CDC</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Chức năng chính">
+        <button class="nav-btn active" data-tab="scan" onclick="switchTab('scan')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+          Quét CCCD
+        </button>
+        <button class="nav-btn" data-tab="history" onclick="switchTab('history')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          Lịch sử phiếu
+        </button>
+        <button class="nav-btn" data-tab="config" onclick="switchTab('config')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          Cấu hình
+        </button>
+        <button class="nav-btn" data-tab="ports" onclick="switchTab('ports')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg>
+          Cổng COM &amp; Driver
+        </button>
+      </nav>
+
+      <div class="sidebar-status">
+        <div class="status-row">
+          <span class="status-label">Hôm nay / Tổng</span>
+          <span id="side-stats" class="tabular" style="font-weight:700">0 / 0</span>
+        </div>
+        <div class="status-row" style="margin-top:4px;padding-top:6px;border-top:1px solid var(--border)">
+          <span class="status-label">Zebra DS9308</span>
+          <span id="side-zebra"><span class="dot idle"></span>Đang tắt</span>
+        </div>
+        <div class="status-row">
+          <span class="status-label">Camera</span>
+          <span id="side-camera"><span class="dot idle"></span>Đang tắt</span>
+        </div>
+        <div class="status-row" style="margin-top:4px;padding-top:6px;border-top:1px solid var(--border)">
+          <span class="status-label">File mẫu</span>
+          <span id="side-template" style="font-weight:600;max-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">—</span>
+        </div>
+        <button class="btn btn-danger btn-sm" style="width:100%;margin-top:10px" onclick="shutdownApp()">Tắt ứng dụng</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- TAB 1: QUÉT CCCD -->
+      <section class="tab-panel active" id="tab-scan">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Quét thẻ CCCD &amp; xuất phiếu</h1>
+            <p class="page-desc">Lắng nghe trực tiếp Zebra DS9308 (USB CDC) hoặc thử quét nhanh bằng Camera.</p>
+          </div>
+          <button class="btn" onclick="openOutputFolder()">Mở thư mục xuất</button>
+        </div>
+
+        <div class="grid-2">
+          <!-- Zebra Card -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Máy quét Zebra DS9308</div>
+                <div class="card-sub">Chế độ cổng COM ảo (USB CDC)</div>
+              </div>
+              <span class="badge idle" id="zebra-badge">Đang tắt</span>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btn-zebra-start" onclick="startZebra()">Bật lắng nghe</button>
+              <button class="btn btn-danger" id="btn-zebra-stop" onclick="stopZebra()" disabled>Dừng</button>
+              <button class="btn btn-sm" onclick="switchTab('ports')">Kiểm tra cổng</button>
+              <span class="badge idle" id="zebra-fwd-badge" style="margin-left:auto">Chuyển tiếp phím: —</span>
+            </div>
+            <div class="live-line" id="zebra-line">
+              <span id="zebra-msg">Chưa bắt đầu lắng nghe.</span>
+              <span class="tabular" id="zebra-count" style="font-weight:700"></span>
+            </div>
+          </div>
+
+          <!-- Camera Card -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Camera / Webcam</div>
+                <div class="card-sub" id="cam-decoder-label">Dùng zxing-cpp + OpenCV để test QR</div>
+              </div>
+              <span class="badge idle" id="cam-badge">Đang tắt</span>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btn-cam-start" onclick="startCamera()">Bật camera</button>
+              <button class="btn btn-danger" id="btn-cam-stop" onclick="stopCamera()" disabled>Tắt camera</button>
+            </div>
+            <div class="live-line" id="cam-line">
+              <span id="cam-msg">Camera đang tắt.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Camera Preview -->
+        <div class="camera-wrap" id="camera-wrap">
+          <img id="camera-img" alt="Luồng xem trực tiếp camera quét QR">
+        </div>
+
+        <!-- Last Customer Card -->
+        <div class="card section-gap">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Khách hàng vừa quét</div>
+              <div class="card-sub" id="last-scan-time">Chưa có dữ liệu quét trong phiên này</div>
+            </div>
+            <div class="btn-row" id="last-scan-actions" style="display:none">
+              <button class="btn btn-sm" onclick="copyLastCCCD()">Copy CCCD</button>
+              <button class="btn btn-sm" onclick="reexportLast()">Xuất lại</button>
+              <button class="btn btn-primary btn-sm" onclick="openLastFile()">Mở file Word</button>
+              <button class="btn btn-sm" onclick="openLastFolder()">Mở thư mục</button>
+            </div>
+          </div>
+
+          <div id="customer-empty" class="customer-empty">
+            Đưa mã QR trên thẻ CCCD/Căn cước vào máy quét hoặc camera — thông tin khách và phiếu Word sẽ xuất hiện tại đây.
+          </div>
+
+          <div id="customer-content" style="display:none">
+            <div class="customer-head">
+              <div>
+                <div class="customer-name" id="c-name">—</div>
+                <div class="customer-cccd tabular" id="c-cccd">—</div>
+              </div>
+              <span class="badge ok" id="c-badge">Đã xuất phiếu</span>
+            </div>
+            <div class="info-grid">
+              <div class="info-item">
+                <div class="info-label">Ngày sinh</div>
+                <div class="info-value tabular" id="c-dob">—</div>
+              </div>
+              <div class="info-item">
+                <div class="info-label">Giới tính</div>
+                <div class="info-value" id="c-gender">—</div>
+              </div>
+              <div class="info-item">
+                <div class="info-label">Ngày cấp</div>
+                <div class="info-value tabular" id="c-issue">—</div>
+              </div>
+              <div class="info-item">
+                <div class="info-label">CMND cũ</div>
+                <div class="info-value tabular" id="c-old">—</div>
+              </div>
+              <div class="info-item">
+                <div class="info-label">Có giá trị đến</div>
+                <div class="info-value tabular" id="c-exp">—</div>
+              </div>
+              <div class="info-item">
+                <div class="info-label">Ngày lập phiếu</div>
+                <div class="info-value tabular" id="c-today">—</div>
+              </div>
+              <div class="info-item span-3">
+                <div class="info-label">Địa chỉ thường trú</div>
+                <div class="info-value" id="c-addr">—</div>
+              </div>
+            </div>
+          </div>
+
+          <details class="manual-box">
+            <summary>Dán nhanh chuỗi QR CCCD để tạo phiếu thủ công</summary>
+            <div class="manual-row">
+              <input type="text" id="manual-input" placeholder="079095001234|025123456|Nguyễn Văn An|15081995|Nam|123 Lê Lợi...|10052021">
+              <button class="btn btn-primary" onclick="submitManualScan()">Tạo phiếu</button>
+            </div>
+          </details>
+        </div>
+
+        <!-- Activity Log -->
+        <div class="card section-gap">
+          <div class="card-head">
+            <div class="card-title">Nhật ký hoạt động gần nhất</div>
+            <span class="card-sub">Tối đa 15 sự kiện gần nhất</span>
+          </div>
+          <div class="log-list" id="log-list">
+            <div class="log-item"><span class="log-time">--:--:--</span><span>Ứng dụng đã sẵn sàng.</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: LỊCH SỬ PHIẾU -->
+      <section class="tab-panel" id="tab-history">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Lịch sử phiếu đã xuất</h1>
+            <p class="page-desc">Đọc từ file <code style="background:var(--surface-soft);padding:1px 5px;border-radius:4px">lich_su_quet.csv</code> trong thư mục xuất.</p>
+          </div>
+          <div class="btn-row">
+            <input type="search" id="history-search" placeholder="Tìm tên hoặc số CCCD..." style="width:230px" oninput="renderHistory()">
+            <button class="btn" onclick="openCsvLog()">Mở file Excel (CSV)</button>
+            <button class="btn" onclick="loadHistory()">Làm mới</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Thời gian</th>
+                  <th>Họ và tên</th>
+                  <th>Số CCCD</th>
+                  <th>Địa chỉ thường trú</th>
+                  <th style="width:240px">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="history-tbody">
+                <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:24px">Đang tải dữ liệu...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: CẤU HÌNH -->
+      <section class="tab-panel" id="tab-config">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Cấu hình hệ thống</h1>
+            <p class="page-desc">Tất cả thay đổi được lưu trực tiếp vào <code style="background:var(--surface-soft);padding:1px 5px;border-radius:4px">config.json</code>.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="form-grid">
+            <div class="field">
+              <label for="cfg-com">Cổng COM (Zebra DS9308)</label>
+              <select id="cfg-com"></select>
+              <span class="hint">Để "Tự động" để tool tự dò theo mã thiết bị Zebra (VID 0x05E0).</span>
+            </div>
+
+            <div class="field">
+              <label for="cfg-baud">Tốc độ Baud (Baud rate)</label>
+              <input type="number" id="cfg-baud" min="1200" step="100" value="9600">
+              <span class="hint">Mặc định của Zebra DS9308 là 9600.</span>
+            </div>
+
+            <div class="field">
+              <label for="cfg-template">File mẫu Word (.docx)</label>
+              <input type="text" id="cfg-template" list="docx-list" placeholder="Phiếu chốt giá sản phẩm.DOCX">
+              <datalist id="docx-list"></datalist>
+              <span class="hint">Chọn từ gợi ý hoặc nhập tên/đường dẫn file mẫu.</span>
+            </div>
+
+            <div class="field">
+              <label for="cfg-output">Thư mục xuất hợp đồng / phiếu</label>
+              <input type="text" id="cfg-output" placeholder="output">
+              <span class="hint">Mỗi khách hàng được tạo 1 thư mục riêng theo số CCCD và họ tên.</span>
+            </div>
+
+            <div class="field">
+              <label for="cfg-debounce">Chống quét đúp (giây)</label>
+              <input type="number" id="cfg-debounce" min="0" step="0.5" value="4">
+              <span class="hint">Bỏ qua nếu cùng 1 thẻ CCCD quét lặp trong khoảng thời gian này.</span>
+            </div>
+
+            <div class="field">
+              <label>Tự mở file Word sau khi quét</label>
+              <div class="switch-row">
+                <span id="cfg-autoopen-label" style="font-size:13px;color:var(--text)">Đang bật</span>
+                <label class="switch">
+                  <input type="checkbox" id="cfg-autoopen" checked onchange="syncSwitchLabels()">
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <span class="hint">Nên tắt nếu muốn ở lại tab Web khác mà không bị Word bật đè lên.</span>
+            </div>
+
+            <div class="field">
+              <label>Chuyển tiếp phím sang Web / App khác (thay Com2Key)</label>
+              <div class="switch-row">
+                <span id="cfg-forward-label" style="font-size:13px;color:var(--text)">Đang bật</span>
+                <label class="switch">
+                  <input type="checkbox" id="cfg-forward" checked onchange="syncSwitchLabels()">
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <span class="hint">Tắt Zebra Com2Key Utility rồi bật mục này để quét 1 lần nhận cả 2 app.</span>
+            </div>
+
+            <div class="field">
+              <label>Tự nhấn Enter sau khi gõ chuyển tiếp</label>
+              <div class="switch-row">
+                <span id="cfg-forward-enter-label" style="font-size:13px;color:var(--text)">Đang bật</span>
+                <label class="switch">
+                  <input type="checkbox" id="cfg-forward-enter" checked onchange="syncSwitchLabels()">
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <span class="hint">Tự gửi phím Enter để ô nhập trên Web nhận dữ liệu ngay.</span>
+            </div>
+
+            <div class="field">
+              <label>Tự bật lắng nghe khi mở ứng dụng</label>
+              <div class="switch-row">
+                <span id="cfg-autostart-label" style="font-size:13px;color:var(--text)">Đang bật</span>
+                <label class="switch">
+                  <input type="checkbox" id="cfg-autostart" checked onchange="syncSwitchLabels()">
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <span class="hint">Mở app là tự dò cổng COM và sẵn sàng quét ngay.</span>
+            </div>
+
+            <div class="field">
+              <label>Âm thanh báo quét thành công</label>
+              <div class="switch-row">
+                <span id="cfg-sound-label" style="font-size:13px;color:var(--text)">Đang bật</span>
+                <label class="switch">
+                  <input type="checkbox" id="cfg-sound" checked onchange="syncSwitchLabels()">
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <span class="hint">Phát tiếng bíp nhẹ khi xuất phiếu thành công (không cần nhìn màn hình).</span>
+            </div>
+
+            <div class="span-2">
+              <div class="live-line" id="tpl-validator">
+                <span id="tpl-validator-msg">Đang kiểm tra từ khóa trong file mẫu Word...</span>
+                <span id="tpl-validator-badge" class="badge idle">—</span>
+              </div>
+            </div>
+
+            <div class="span-2 btn-row" style="padding-top:8px;border-top:1px solid var(--border);justify-content:space-between">
+              <button class="btn" onclick="resetConfig()">Khôi phục mặc định</button>
+              <button class="btn btn-primary" onclick="saveConfig()">Lưu cấu hình</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card section-gap">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Từ khóa (Keywords) dùng trong file mẫu Word (.docx)</div>
+              <div class="card-sub">Mở file Word mẫu, xóa chỗ chấm <code style="background:var(--surface-soft);padding:1px 4px;border-radius:4px">......</code> và dán đúng từ khóa bên dưới (giữ nguyên font/cỡ chữ).</div>
+            </div>
+            <button class="btn btn-sm btn-primary" onclick="copySampleBlock()">Copy đoạn mẫu</button>
+          </div>
+
+          <pre class="sample-box" id="kw-sample-block">Ngày: {{ ngay_hien_tai }}
+Họ và tên khách hàng: {{ danh_xung }}: {{ ho_ten }}
+CCCD/Hộ chiếu số: {{ so_cccd }}
+Địa chỉ thường trú: {{ dia_chi }}</pre>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:190px">Từ khóa dán vào Word</th>
+                  <th>Ý nghĩa</th>
+                  <th>Ví dụ sau khi quét</th>
+                  <th style="width:92px">Copy</th>
+                </tr>
+              </thead>
+              <tbody id="kw-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: CỔNG COM & DRIVER -->
+      <section class="tab-panel" id="tab-ports">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Cổng COM &amp; Driver Zebra</h1>
+            <p class="page-desc">Kiểm tra thiết bị đang cắm vào máy tính và trạng thái Zebra USB CDC Driver.</p>
+          </div>
+          <button class="btn" onclick="loadPorts()">Làm mới danh sách</button>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">Trạng thái Driver USB CDC</div>
+              <span class="badge idle" id="drv-badge">Đang kiểm tra</span>
+            </div>
+            <p class="card-sub" id="drv-desc">—</p>
+            <div class="btn-row" style="margin-top:12px">
+              <button class="btn btn-primary btn-sm" id="btn-install-drv" onclick="installDriver()" style="display:none">Cài đặt Driver Zebra</button>
+              <button class="btn btn-sm" id="btn-open-barcode" onclick="openBarcodeAsset()" style="display:none">Mở mã vạch USB CDC Host</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">Trạng thái Zebra DS9308</div>
+              <span class="badge idle" id="dev-badge">Chưa thấy</span>
+            </div>
+            <p class="card-sub" id="dev-desc">—</p>
+          </div>
+        </div>
+
+        <div class="card section-gap">
+          <div class="card-head">
+            <div class="card-title">Danh sách cổng Serial / COM hiện có</div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Cổng</th>
+                  <th>VID / PID</th>
+                  <th>Mô tả thiết bị</th>
+                  <th>Ghi chú</th>
+                </tr>
+              </thead>
+              <tbody id="ports-tbody">
+                <tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:20px">Đang dò cổng...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast-container" id="toasts"></div>
+
+  <script>
+    let currentTab = "scan";
+    let historyRows = [];
+    let filteredHistoryRows = [];
+    let lastScanData = null;
+    let lastSeenSeq = null;
+    let lastSeenTotal = null;
+    let soundEnabled = true;
+    let cameraWasRunning = false;
+
+    function playScanBeep() {
+      if (!soundEnabled) return;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(1046, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(1318, ctx.currentTime + 0.08);
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.17);
+        osc.onended = () => { try { ctx.close(); } catch (_e) {} };
+      } catch (_err) {}
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function toast(msg, type = "info") {
+      const box = document.getElementById("toasts");
+      const el = document.createElement("div");
+      el.className = "toast" + (type === "ok" ? " ok" : type === "err" ? " err" : "");
+      el.textContent = msg;
+      box.appendChild(el);
+      setTimeout(() => { el.remove(); }, 3400);
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function switchTab(name) {
+      currentTab = name;
+      document.querySelectorAll(".nav-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.tab === name);
+      });
+      document.querySelectorAll(".tab-panel").forEach(panel => {
+        panel.classList.toggle("active", panel.id === `tab-${name}`);
+      });
+      if (name === "history") loadHistory();
+      if (name === "config") loadConfig();
+      if (name === "ports") loadPorts();
+    }
+
+    // --- Status Polling ---
+    async function pollStatus() {
+      try {
+        const s = await api("/api/status");
+        const z = s.scanner || {};
+        const c = s.camera || {};
+
+        // Sidebar pills
+        const sideZ = document.getElementById("side-zebra");
+        const zDot = z.state === "connected" ? "ok" : z.state === "waiting" ? "wait" : z.state === "error" ? "err" : "idle";
+        const zShort = z.state === "connected" ? (z.port || "Đã nối") : z.state === "waiting" ? `Đang chờ (${z.wait_count || 0})` : z.state === "error" ? "Lỗi" : "Đang tắt";
+        sideZ.innerHTML = `<span class="dot ${zDot}"></span>${escapeHtml(zShort)}`;
+
+        const sideC = document.getElementById("side-camera");
+        const cDot = c.running ? "ok" : "idle";
+        sideC.innerHTML = `<span class="dot ${cDot}"></span>${c.running ? "Đang bật" : "Đang tắt"}`;
+
+        document.getElementById("side-template").textContent = s.template_file || "—";
+        document.getElementById("side-template").title = s.template_file || "";
+
+        soundEnabled = s.sound_on_scan !== false;
+
+        if (s.stats) {
+          document.getElementById("side-stats").textContent = `${s.stats.today} / ${s.stats.total}`;
+          if (lastSeenTotal !== null && s.stats.total > lastSeenTotal && currentTab === "history") {
+            loadHistory();
+          }
+          lastSeenTotal = s.stats.total;
+        }
+
+        const fwdBadge = document.getElementById("zebra-fwd-badge");
+        if (fwdBadge) {
+          fwdBadge.className = "badge " + (s.forward_to_keyboard ? "accent" : "idle");
+          fwdBadge.textContent = s.forward_to_keyboard ? "Com2Key: Bật" : "Com2Key: Tắt";
+        }
+
+        // Zebra Card
+        const zBadge = document.getElementById("zebra-badge");
+        zBadge.className = "badge " + zDot;
+        zBadge.textContent = z.state === "connected" ? "Đang lắng nghe" : z.state === "waiting" ? "Đang chờ COM" : z.state === "error" ? "Lỗi" : "Đang tắt";
+
+        document.getElementById("btn-zebra-start").disabled = !!z.running;
+        document.getElementById("btn-zebra-stop").disabled = !z.running;
+
+        const zLine = document.getElementById("zebra-line");
+        zLine.className = "live-line" + (z.state === "connected" ? " ok" : z.state === "waiting" ? " wait" : z.state === "error" ? " err" : "");
+        document.getElementById("zebra-msg").textContent = z.message || "Chưa bắt đầu lắng nghe.";
+        document.getElementById("zebra-count").textContent = (z.state === "waiting" && z.wait_count > 0) ? `(${z.wait_count})` : "";
+
+        // Camera Card
+        const camBadge = document.getElementById("cam-badge");
+        camBadge.className = "badge " + (c.running ? "ok" : "idle");
+        camBadge.textContent = c.running ? "Đang quét" : "Đang tắt";
+        document.getElementById("btn-cam-start").disabled = !!c.running;
+        document.getElementById("btn-cam-stop").disabled = !c.running;
+
+        const camLine = document.getElementById("cam-line");
+        camLine.className = "live-line" + (c.running ? " ok" : c.error ? " err" : "");
+        document.getElementById("cam-msg").textContent = c.message || (c.running ? "Camera đang hoạt động." : "Camera đang tắt.");
+        if (c.decoder) {
+          document.getElementById("cam-decoder-label").textContent = `Bộ giải mã: ${c.decoder}`;
+        }
+
+        const camWrap = document.getElementById("camera-wrap");
+        const camImg = document.getElementById("camera-img");
+        if (c.running) {
+          camWrap.classList.add("visible");
+          if (!cameraWasRunning) {
+            camImg.src = `/api/camera/stream?t=${Date.now()}`;
+          }
+          cameraWasRunning = true;
+        } else {
+          camWrap.classList.remove("visible");
+          if (cameraWasRunning) {
+            camImg.removeAttribute("src");
+          }
+          cameraWasRunning = false;
+        }
+
+        // Last Scan
+        if (s.last_scan) {
+          const seq = s.last_scan.seq ?? null;
+          if (lastSeenSeq !== null && seq !== null && seq > lastSeenSeq) {
+            playScanBeep();
+          }
+          if (seq !== null) lastSeenSeq = seq;
+          lastScanData = s.last_scan;
+          renderLastScan(s.last_scan);
+        } else if (lastSeenSeq === null) {
+          lastSeenSeq = 0;
+        }
+
+        // Logs
+        if (Array.isArray(s.logs) && s.logs.length > 0) {
+          const list = document.getElementById("log-list");
+          list.innerHTML = s.logs.map(item =>
+            `<div class="log-item ${escapeHtml(item.level || "")}">
+               <span class="log-time tabular">${escapeHtml(item.time)}</span>
+               <span>${escapeHtml(item.text)}</span>
+             </div>`
+          ).join("");
+        }
+      } catch (_err) {
+        // Bỏ qua lỗi polling thoáng qua khi server đang khởi động/tắt
+      }
+    }
+
+    function renderLastScan(scan) {
+      document.getElementById("customer-empty").style.display = "none";
+      document.getElementById("customer-content").style.display = "block";
+      document.getElementById("last-scan-actions").style.display = scan.file_path ? "flex" : "none";
+      const filePart = scan.file_name ? ` · ${scan.file_name}` : "";
+      document.getElementById("last-scan-time").textContent = `Quét lúc ${scan.scanned_at} · nguồn: ${scan.source}${filePart}`;
+
+      const ctx = scan.context || {};
+      const prefix = ctx.danh_xung ? `${ctx.danh_xung}: ` : "";
+      document.getElementById("c-name").textContent = prefix + (ctx.ho_ten || "—");
+      document.getElementById("c-cccd").textContent = `CCCD: ${ctx.so_cccd || "—"}`;
+      document.getElementById("c-dob").textContent = ctx.ngay_sinh || "—";
+      document.getElementById("c-gender").textContent = ctx.gioi_tinh || "—";
+      document.getElementById("c-issue").textContent = ctx.ngay_cap || "—";
+      document.getElementById("c-old").textContent = ctx.so_cmnd_cu || "Không có";
+      document.getElementById("c-exp").textContent = ctx.ngay_het_han || "Không ghi";
+      document.getElementById("c-today").textContent = ctx.ngay_hien_tai || "—";
+      document.getElementById("c-addr").textContent = ctx.dia_chi || "—";
+    }
+
+    async function startZebra() {
+      try {
+        await api("/api/scanner/start", { method: "POST" });
+        toast("Đã bật lắng nghe Zebra DS9308.", "ok");
+        pollStatus();
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    async function stopZebra() {
+      try {
+        await api("/api/scanner/stop", { method: "POST" });
+        toast("Đã dừng lắng nghe máy quét.");
+        pollStatus();
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    async function startCamera() {
+      try {
+        await api("/api/camera/start", { method: "POST" });
+        toast("Đang mở camera...", "ok");
+        pollStatus();
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    async function stopCamera() {
+      try {
+        await api("/api/camera/stop", { method: "POST" });
+        toast("Đã tắt camera.");
+        pollStatus();
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    async function submitManualScan() {
+      const input = document.getElementById("manual-input");
+      const raw = input.value.trim();
+      if (!raw) {
+        toast("Hãy dán chuỗi QR CCCD trước.", "err");
+        return;
+      }
+      try {
+        const res = await api("/api/manual-scan", {
+          method: "POST",
+          body: JSON.stringify({ raw_data: raw }),
+        });
+        toast(`Đã xuất phiếu: ${res.file_name}`, "ok");
+        input.value = "";
+        pollStatus();
+      } catch (e) {
+        toast(e.message, "err");
+      }
+    }
+
+    async function openTarget(path, reveal = false) {
+      try {
+        await api("/api/open", {
+          method: "POST",
+          body: JSON.stringify({ path, reveal }),
+        });
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    function openLastFile() {
+      if (lastScanData && lastScanData.file_path) openTarget(lastScanData.file_path, false);
+    }
+    function openLastFolder() {
+      if (lastScanData && lastScanData.file_path) openTarget(lastScanData.file_path, true);
+    }
+    function copyLastCCCD() {
+      const cccd = lastScanData && lastScanData.context && lastScanData.context.so_cccd;
+      if (cccd) copyText(cccd, "Đã copy CCCD");
+    }
+    async function reexportLast() {
+      try {
+        const res = await api("/api/reexport", { method: "POST", body: JSON.stringify({ use_last: true }) });
+        toast(`Đã xuất lại phiếu: ${res.file_name}`, "ok");
+        pollStatus();
+      } catch (e) { toast(e.message, "err"); }
+    }
+    async function reexportRow(idx) {
+      const row = filteredHistoryRows[idx];
+      if (!row) return;
+      try {
+        const res = await api("/api/reexport", { method: "POST", body: JSON.stringify(row) });
+        toast(`Đã xuất lại phiếu: ${res.file_name}`, "ok");
+        pollStatus();
+        loadHistory();
+      } catch (e) { toast(e.message, "err"); }
+    }
+    function openOutputFolder() {
+      openTarget("__output_dir__", false);
+    }
+    function openCsvLog() {
+      openTarget("__csv_log__", false);
+    }
+    async function shutdownApp() {
+      if (!confirm("Bạn muốn tắt ứng dụng Quét CCCD?")) return;
+      try {
+        await api("/api/shutdown", { method: "POST" });
+        toast("Đang tắt ứng dụng...", "ok");
+        setTimeout(() => {
+          document.body.innerHTML = `<div style="min-height:100vh;display:grid;place-items:center;font-family:-apple-system,Segoe UI,sans-serif;color:#6C6458;background:#FAF8F5"><div style="text-align:center"><h2 style="color:#221F1A;margin-bottom:6px">Đã tắt ứng dụng</h2><p>Bạn có thể đóng tab trình duyệt này.</p></div></div>`;
+        }, 350);
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    // --- History ---
+    async function loadHistory() {
+      try {
+        const data = await api("/api/history");
+        historyRows = data.rows || [];
+        renderHistory();
+      } catch (e) {
+        toast("Không tải được lịch sử: " + e.message, "err");
+      }
+    }
+
+    function renderHistory() {
+      const q = (document.getElementById("history-search").value || "").trim().toLowerCase();
+      filteredHistoryRows = q
+        ? historyRows.filter(r =>
+            (r.ho_ten || "").toLowerCase().includes(q) ||
+            (r.so_cccd || "").toLowerCase().includes(q)
+          )
+        : historyRows.slice();
+
+      const tbody = document.getElementById("history-tbody");
+      if (!filteredHistoryRows.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:26px">${historyRows.length ? "Không tìm thấy kết quả phù hợp." : "Chưa có phiếu nào được xuất."}</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filteredHistoryRows.map((r, idx) => {
+        const rel = r.file_hop_dong || "";
+        const encoded = encodeURIComponent(rel);
+        return `<tr>
+          <td class="tabular" style="white-space:nowrap;color:var(--text-muted)">${escapeHtml(r.thoi_gian_quet)}</td>
+          <td style="font-weight:600">${escapeHtml(r.ho_ten)}</td>
+          <td class="tabular">${escapeHtml(r.so_cccd)}</td>
+          <td>${escapeHtml(r.dia_chi)}</td>
+          <td>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary" onclick="openTarget(decodeURIComponent('${encoded}'), false)">Mở Word</button>
+              <button class="btn btn-sm" onclick="openTarget(decodeURIComponent('${encoded}'), true)">Thư mục</button>
+              <button class="btn btn-sm" onclick="reexportRow(${idx})">Xuất lại</button>
+            </div>
+          </td>
+        </tr>`;
+      }).join("");
+    }
+
+    // --- Config ---
+    function syncSwitchLabels() {
+      const pairs = [
+        ["cfg-autoopen", "cfg-autoopen-label"],
+        ["cfg-forward", "cfg-forward-label"],
+        ["cfg-forward-enter", "cfg-forward-enter-label"],
+        ["cfg-autostart", "cfg-autostart-label"],
+        ["cfg-sound", "cfg-sound-label"],
+      ];
+      for (const [inputId, labelId] of pairs) {
+        const inp = document.getElementById(inputId);
+        const lbl = document.getElementById(labelId);
+        if (inp && lbl) lbl.textContent = inp.checked ? "Đang bật" : "Đang tắt";
+      }
+    }
+
+    function renderTemplateInfo(info) {
+      const line = document.getElementById("tpl-validator");
+      const msg = document.getElementById("tpl-validator-msg");
+      const badge = document.getElementById("tpl-validator-badge");
+      if (!line || !msg || !badge || !info) return;
+      if (!info.exists || info.error) {
+        line.className = "live-line err";
+        msg.textContent = info.error || "Không tìm thấy file mẫu Word.";
+        badge.className = "badge err";
+        badge.textContent = "Lỗi file mẫu";
+        return;
+      }
+      const found = info.found_vars || [];
+      const missing = info.missing_recommended || [];
+      if (!found.length) {
+        line.className = "live-line wait";
+        msg.textContent = "File mẫu chưa gắn từ khóa {{ ... }} nào. Hãy copy từ bảng bên dưới.";
+        badge.className = "badge wait";
+        badge.textContent = "0 biến";
+      } else if (missing.length) {
+        line.className = "live-line wait";
+        msg.textContent = `Đã thấy ${found.length} biến (${found.join(", ")}). Thiếu gợi ý: ${missing.join(", ")}.`;
+        badge.className = "badge wait";
+        badge.textContent = `${found.length} biến`;
+      } else {
+        line.className = "live-line ok";
+        msg.textContent = `File mẫu hợp lệ — đã gắn: ${found.join(", ")}`;
+        badge.className = "badge ok";
+        badge.textContent = `${found.length} biến`;
+      }
+    }
+
+    async function loadConfig() {
+      try {
+        const data = await api("/api/config");
+        const cfg = data.config || {};
+        const comSelect = document.getElementById("cfg-com");
+        const ports = data.ports || [];
+
+        const options = [`<option value="">Tự động (dò VID Zebra 0x05E0)</option>`];
+        const seen = new Set([""]);
+        ports.forEach(p => {
+          seen.add(p.device);
+          const tag = p.is_zebra ? " — Zebra" : "";
+          options.push(`<option value="${escapeHtml(p.device)}">${escapeHtml(p.device)}${escapeHtml(tag)}</option>`);
+        });
+        if (cfg.com_port && !seen.has(cfg.com_port)) {
+          options.push(`<option value="${escapeHtml(cfg.com_port)}">${escapeHtml(cfg.com_port)} (đã lưu)</option>`);
+        }
+        comSelect.innerHTML = options.join("");
+        comSelect.value = cfg.com_port || "";
+
+        document.getElementById("cfg-baud").value = cfg.baud_rate ?? 9600;
+        document.getElementById("cfg-template").value = cfg.template_file || "";
+        document.getElementById("cfg-output").value = cfg.output_dir || "output";
+        document.getElementById("cfg-debounce").value = cfg.debounce_seconds ?? 4.0;
+        document.getElementById("cfg-autoopen").checked = !!cfg.auto_open_word;
+        document.getElementById("cfg-forward").checked = cfg.forward_to_keyboard !== false;
+        document.getElementById("cfg-forward-enter").checked = cfg.forward_press_enter !== false;
+        document.getElementById("cfg-autostart").checked = cfg.auto_start_scanner !== false;
+        document.getElementById("cfg-sound").checked = cfg.sound_on_scan !== false;
+        syncSwitchLabels();
+
+        renderTemplateInfo(data.template_info);
+
+        const datalist = document.getElementById("docx-list");
+        datalist.innerHTML = (data.docx_files || [])
+          .map(f => `<option value="${escapeHtml(f)}"></option>`)
+          .join("");
+      } catch (e) {
+        toast("Không đọc được cấu hình: " + e.message, "err");
+      }
+    }
+
+    async function saveConfig() {
+      const payload = {
+        com_port: document.getElementById("cfg-com").value.trim() || null,
+        baud_rate: Number(document.getElementById("cfg-baud").value) || 9600,
+        template_file: document.getElementById("cfg-template").value.trim(),
+        output_dir: document.getElementById("cfg-output").value.trim() || "output",
+        debounce_seconds: Number(document.getElementById("cfg-debounce").value),
+        auto_open_word: document.getElementById("cfg-autoopen").checked,
+        forward_to_keyboard: document.getElementById("cfg-forward").checked,
+        forward_press_enter: document.getElementById("cfg-forward-enter").checked,
+        auto_start_scanner: document.getElementById("cfg-autostart").checked,
+        sound_on_scan: document.getElementById("cfg-sound").checked,
+      };
+      try {
+        const res = await api("/api/config", { method: "POST", body: JSON.stringify(payload) });
+        if (res.template_info) renderTemplateInfo(res.template_info);
+        toast(res.restarted ? "Đã lưu & tự kết nối lại cổng COM mới." : "Đã lưu cấu hình vào config.json.", "ok");
+        pollStatus();
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    async function resetConfig() {
+      try {
+        await api("/api/config/reset", { method: "POST" });
+        toast("Đã khôi phục cấu hình mặc định.", "ok");
+        loadConfig();
+        pollStatus();
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    // --- Ports & Driver ---
+    async function loadPorts() {
+      try {
+        const data = await api("/api/ports");
+        const drvBadge = document.getElementById("drv-badge");
+        const drvDesc = document.getElementById("drv-desc");
+        const btnDrv = document.getElementById("btn-install-drv");
+        const btnBarcode = document.getElementById("btn-open-barcode");
+
+        if (!data.is_windows) {
+          drvBadge.className = "badge ok";
+          drvBadge.textContent = "Không cần driver";
+          drvDesc.textContent = "macOS / Linux tự nhận chế độ USB CDC của Zebra DS9308.";
+          btnDrv.style.display = "none";
+        } else if (data.driver_installed) {
+          drvBadge.className = "badge ok";
+          drvBadge.textContent = "Đã cài";
+          drvDesc.textContent = "Đã phát hiện Zebra/Symbol USB CDC Driver trên Windows.";
+          btnDrv.style.display = "none";
+        } else if (data.detected_port) {
+          drvBadge.className = "badge ok";
+          drvBadge.textContent = "Sẵn sàng (Driver Windows)";
+          drvDesc.textContent = `Đã nhận cổng ${data.detected_port} bằng driver USB Serial mặc định của Windows. Không bắt buộc cài thêm.`;
+          btnDrv.style.display = data.installer_name ? "inline-flex" : "none";
+        } else {
+          drvBadge.className = "badge warn";
+          drvBadge.textContent = "Chưa phát hiện";
+          drvDesc.textContent = data.installer_name
+            ? `Tìm thấy bộ cài: ${data.installer_name}. Nhấn nút bên dưới để cài đặt.`
+            : "Chưa có bộ cài trong thư mục drivers/.";
+          btnDrv.style.display = data.installer_name ? "inline-flex" : "none";
+        }
+
+        btnBarcode.style.display = data.barcode_asset ? "inline-flex" : "none";
+
+        const devBadge = document.getElementById("dev-badge");
+        const devDesc = document.getElementById("dev-desc");
+        if (data.detected_port) {
+          devBadge.className = "badge ok";
+          devBadge.textContent = data.detected_port;
+          devDesc.textContent = `Sẵn sàng sử dụng cổng ${data.detected_port} để quét CCCD.`;
+        } else if (data.non_cdc) {
+          devBadge.className = "badge warn";
+          devBadge.textContent = "Sai chế độ USB";
+          devDesc.textContent = `Đã thấy Zebra DS9308 (${(data.non_cdc_classes || []).join(", ")}) nhưng chưa chuyển sang USB CDC Host.`;
+        } else {
+          devBadge.className = "badge idle";
+          devBadge.textContent = "Chưa thấy";
+          devDesc.textContent = "Chưa thấy máy quét Zebra DS9308 (VID 0x05E0) đang kết nối.";
+        }
+
+        const tbody = document.getElementById("ports-tbody");
+        const ports = data.ports || [];
+        if (!ports.length) {
+          tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:20px">Không phát hiện cổng COM / Serial nào trên máy.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = ports.map(p => `<tr>
+          <td class="tabular" style="font-weight:600">${escapeHtml(p.device)}</td>
+          <td class="tabular">${escapeHtml(p.vid)} / ${escapeHtml(p.pid)}</td>
+          <td>${escapeHtml(p.description || "Không rõ")}</td>
+          <td>${p.is_zebra ? '<span class="badge accent">Zebra DS9308</span>' : '<span class="badge idle">Khác</span>'}</td>
+        </tr>`).join("");
+      } catch (e) {
+        toast("Không kiểm tra được cổng COM: " + e.message, "err");
+      }
+    }
+
+    async function installDriver() {
+      try {
+        const res = await api("/api/driver/install", { method: "POST" });
+        toast(res.message || "Đã chạy cài đặt driver.", "ok");
+        loadPorts();
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    async function openBarcodeAsset() {
+      try {
+        const res = await api("/api/assets/barcode", { method: "POST" });
+        toast(`Đã mở ${res.name}.`, "ok");
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    // --- Word Template Keywords ---
+    const TEMPLATE_KEYWORDS = [
+      { kw: "{{ ho_ten }}",        desc: "Họ và tên khách hàng",                    ex: "Nguyễn Văn An" },
+      { kw: "{{ danh_xung }}",     desc: "Tự chọn Ông (Nam) / Bà (Nữ) / Ông/Bà",   ex: "Ông" },
+      { kw: "{{ so_cccd }}",       desc: "Số CCCD / Căn cước",                      ex: "079095001234" },
+      { kw: "{{ so_cmnd_cu }}",    desc: "Số CMND cũ (có thể trống nếu thẻ mới)",   ex: "025123456" },
+      { kw: "{{ ngay_sinh }}",     desc: "Ngày sinh (DD/MM/YYYY hoặc năm YYYY)",    ex: "15/08/1995" },
+      { kw: "{{ gioi_tinh }}",     desc: "Giới tính",                               ex: "Nam" },
+      { kw: "{{ dia_chi }}",       desc: "Địa chỉ thường trú",                      ex: "123 Lê Lợi, Q1, TP.HCM" },
+      { kw: "{{ ngay_cap }}",      desc: "Ngày cấp thẻ",                            ex: "10/05/2021" },
+      { kw: "{{ ngay_het_han }}",  desc: "Ngày hết hạn (nếu QR có trường thứ 8)",   ex: "01/02/2040" },
+      { kw: "{{ ngay_hien_tai }}", desc: "Ngày lập phiếu hôm nay (DD/MM/YYYY)",     ex: "28/12/2026" },
+      { kw: "{{ ngay_ky }}",       desc: "Ngày hôm nay (DD)",                       ex: "28" },
+      { kw: "{{ thang_ky }}",      desc: "Tháng hôm nay (MM)",                      ex: "12" },
+      { kw: "{{ nam_ky }}",        desc: "Năm hôm nay (YYYY)",                      ex: "2026" },
+    ];
+
+    function renderKeywords() {
+      const tbody = document.getElementById("kw-tbody");
+      if (!tbody) return;
+      tbody.innerHTML = TEMPLATE_KEYWORDS.map((item, idx) => `
+        <tr>
+          <td><code class="kw">${escapeHtml(item.kw)}</code></td>
+          <td>${escapeHtml(item.desc)}</td>
+          <td class="tabular" style="color:var(--text-muted)">${escapeHtml(item.ex)}</td>
+          <td><button class="btn btn-sm" onclick="copyKeyword(${idx})">Copy</button></td>
+        </tr>
+      `).join("");
+    }
+
+    async function copyText(text, label = "Đã copy") {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          throw new Error("clipboard api unavailable");
+        }
+        toast(`${label}: ${text.length > 40 ? text.slice(0, 40) + "..." : text}`, "ok");
+      } catch (_err) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand("copy");
+          toast(`${label} vào clipboard.`, "ok");
+        } catch (_e) {
+          toast("Không tự copy được, hãy bôi đen và nhấn Ctrl+C / Cmd+C.", "err");
+        } finally {
+          ta.remove();
+        }
+      }
+    }
+
+    function copyKeyword(idx) {
+      const item = TEMPLATE_KEYWORDS[idx];
+      if (item) copyText(item.kw, "Đã copy");
+    }
+
+    function copySampleBlock() {
+      const el = document.getElementById("kw-sample-block");
+      if (el) copyText(el.textContent.trim(), "Đã copy đoạn mẫu");
+    }
+
+    // Boot
+    renderKeywords();
+    pollStatus();
+    setInterval(pollStatus, 900);
+  </script>
+</body>
+</html>

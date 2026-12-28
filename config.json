@@ -1,0 +1,12 @@
+{
+  "com_port": null,
+  "baud_rate": 9600,
+  "template_file": "Phiếu chốt giá sản phẩm.DOCX",
+  "output_dir": "output",
+  "auto_open_word": true,
+  "debounce_seconds": 4.0,
+  "forward_to_keyboard": true,
+  "forward_press_enter": true,
+  "auto_start_scanner": true,
+  "sound_on_scan": true
+}

@@ -1,0 +1,2 @@
+pyserial>=3.5
+docxtpl>=0.16.7
