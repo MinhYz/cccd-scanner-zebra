@@ -7,10 +7,15 @@ __pycache__/
 # Generated customer contracts & logs (contains personal data)
 output/
 
-# Large binary driver installers
+# Large binary driver installers & extracted cache
 drivers/*.zip
 drivers/*.exe
 drivers/*.msi
+drivers/_extracted/
+
+# Local Word templates (do not commit customer/business templates)
+*.docx
+*.DOCX
 
 # PyInstaller build artifacts
 build/

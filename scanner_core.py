@@ -1,32 +1,30 @@
 """
-Ứng dụng Web GUI quét QR CCCD/Căn cước (Zebra DS9308 USB CDC + Camera test)
-và tự động xuất phiếu Word vào thư mục riêng từng khách hàng.
+Backend lõi (scanner_core.py) cho ứng dụng Desktop quét QR CCCD — Zebra DS9308.
 
-Bản hợp nhất duy nhất (không phụ thuộc CLI / Tkinter), 100% offline.
+Quản lý USB CDC COM, Com2Key nội bộ (lọc cửa sổ TivaCloud), Camera QR,
+xuất phiếu Word (docxtpl), lịch sử CSV, cấu hình & driver Windows.
 """
 
 from __future__ import annotations
 
-import argparse
 from collections import deque
 import csv
 import ctypes
 from datetime import datetime
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import re
-import socket
+import shutil
 import struct
 import subprocess
 import sys
 import threading
 import time
-from typing import Any, Callable
-from urllib.parse import urlparse
-import webbrowser
+from typing import Any
+import urllib.parse
+import urllib.request
+import zipfile
 
 # Thư viện tùy chọn để dễ test hoặc chạy tối giản trên Windows
 try:
@@ -42,8 +40,10 @@ except ImportError:  # pragma: no cover
 
 try:
     import cv2
+    import numpy as np
 except ImportError:  # pragma: no cover
     cv2 = None  # type: ignore[assignment]
+    np = None  # type: ignore[assignment]
 
 try:
     import zxingcpp
@@ -58,6 +58,8 @@ BAUD_RATE = 9600
 DEBOUNCE_SECONDS = 4.0
 IDLE_FLUSH_SECONDS = 0.25
 RECONNECT_INTERVAL_SECONDS = 2.0
+MAX_SCAN_BYTES = 8192
+_CSV_LOCK = threading.Lock()
 
 TEMPLATE_FILE = "Phiếu chốt giá sản phẩm.DOCX"
 CONFIG_FILE = "config.json"
@@ -85,7 +87,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "forward_press_enter": True,
     "auto_start_scanner": True,
     "sound_on_scan": True,
+    "scan_mode": "auto",  # auto | word | web | both
+    "web_window_keywords": "tiva, tivacloud",
+    "theme_mode": "light",  # light | dark
+    "show_welcome": True,
+    "driver_download_url": "",
 }
+
+ZEBRA_DRIVER_PAGE_URL = "https://www.zebra.com/us/en/support-downloads/scanners/general-purpose-scanners/ds9308.html"
 
 # ---------------------------------------------------------------------------
 # Đường dẫn, hệ điều hành & cấu hình
@@ -97,20 +106,10 @@ def is_windows() -> bool:
 
 
 def get_app_dir() -> Path:
-    """Trả về thư mục chứa file .exe (PyInstaller) hoặc chứa scanner_gui.py."""
+    """Trả về thư mục chứa file .exe (PyInstaller) hoặc chứa scanner_core.py."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
-
-
-def get_ui_dir() -> Path:
-    """Trả về thư mục chứa ui/index.html (hỗ trợ cả khi đóng gói PyInstaller)."""
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        candidate = Path(meipass) / "ui"
-        if candidate.is_dir():
-            return candidate
-    return get_app_dir() / "ui"
 
 
 def resolve_app_path(app_dir: Path, raw_path: str) -> Path:
@@ -119,7 +118,7 @@ def resolve_app_path(app_dir: Path, raw_path: str) -> Path:
 
 
 def load_config(app_dir: Path | None = None) -> dict[str, Any]:
-    """Đọc config.json (nếu có) và trộn với cấu hình mặc định."""
+    """Đọc config.json (nếu có), trộn với cấu hình mặc định và kiểm tra kiểu an toàn."""
     base_dir = app_dir or get_app_dir()
     config = dict(DEFAULT_CONFIG)
     cfg_path = base_dir / CONFIG_FILE
@@ -133,17 +132,39 @@ def load_config(app_dir: Path | None = None) -> dict[str, Any]:
                         config[key] = user_cfg[key]
         except (OSError, json.JSONDecodeError) as exc:
             print(f"[WARN] Không đọc được {cfg_path.name}: {exc}. Dùng mặc định.")
+    try:
+        baud = int(config["baud_rate"])
+        config["baud_rate"] = baud if baud > 0 else BAUD_RATE
+    except (TypeError, ValueError):
+        config["baud_rate"] = BAUD_RATE
+    try:
+        debounce = float(config["debounce_seconds"])
+        config["debounce_seconds"] = debounce if debounce >= 0 else DEBOUNCE_SECONDS
+    except (TypeError, ValueError):
+        config["debounce_seconds"] = DEBOUNCE_SECONDS
+    if str(config.get("scan_mode") or "").lower() not in ("auto", "word", "web", "both"):
+        config["scan_mode"] = "auto"
+    if str(config.get("theme_mode") or "").lower() not in ("light", "dark"):
+        config["theme_mode"] = "light"
+    else:
+        config["theme_mode"] = str(config["theme_mode"]).lower()
+    config["show_welcome"] = bool(config.get("show_welcome", True))
+    config["driver_download_url"] = str(config.get("driver_download_url") or "").strip()
     return config
 
 
 def save_config(config: dict[str, Any], app_dir: Path | None = None) -> Path:
-    """Lưu cấu hình ra file config.json (UTF-8, dễ đọc/sửa tay)."""
+    """Lưu cấu hình nguyên tử (atomic write qua file tạm + os.replace) ra config.json."""
     base_dir = app_dir or get_app_dir()
     cfg_path = base_dir / CONFIG_FILE
+    tmp_path = cfg_path.with_suffix(".json.tmp")
     data = {key: config.get(key, default) for key, default in DEFAULT_CONFIG.items()}
-    with cfg_path.open("w", encoding="utf-8") as f:
+    with tmp_path.open("w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, cfg_path)
     return cfg_path
 
 
@@ -232,41 +253,168 @@ def is_zebra_cdc_driver_installed() -> bool:
         return False
 
 
+def extract_driver_zip(zip_path: Path, dest_dir: Path) -> list[Path]:
+    """Giải nén an toàn gói driver .zip (chống zip-slip) và trả về các file .exe/.msi/.inf."""
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    extracted: list[Path] = []
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            member_name = info.filename
+            if not member_name or member_name.endswith("/"):
+                continue
+            target = (dest_root / member_name).resolve()
+            if not target.is_relative_to(dest_root):
+                raise ValueError(f"Đường dẫn không an toàn trong file zip: {member_name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            if target.suffix.lower() in (".exe", ".msi", ".inf"):
+                extracted.append(target)
+    return extracted
+
+
+def _pick_best_installer(paths: list[Path]) -> Path | None:
+    if not paths:
+        return None
+    ext_rank = {".exe": 0, ".msi": 1, ".inf": 2}
+
+    def score(p: Path) -> tuple[int, int, str]:
+        low = p.name.lower()
+        name_rank = 0 if any(k in low for k in ("cdc", "corescanner", "zebra")) else 1
+        return (name_rank, ext_rank.get(p.suffix.lower(), 9), low)
+
+    return sorted(paths, key=score)[0]
+
+
+def _scan_driver_dir(drivers_dir: Path) -> list[Path]:
+    results: list[Path] = []
+    extracted_root = drivers_dir / "_extracted"
+    for root_dir in (drivers_dir, extracted_root):
+        if not root_dir.is_dir():
+            continue
+        iterator = root_dir.rglob("*") if root_dir == extracted_root else root_dir.iterdir()
+        for p in sorted(iterator):
+            if p.is_file() and p.suffix.lower() in (".exe", ".msi", ".inf"):
+                results.append(p)
+    return results
+
+
 def find_driver_installer(app_dir: Path | None = None) -> Path | None:
     base_dir = app_dir or get_app_dir()
     drivers_dir = base_dir / DRIVERS_DIR_NAME
     if not drivers_dir.is_dir():
         return None
-    candidates = [
+
+    direct = [
         p
         for p in sorted(drivers_dir.iterdir())
-        if p.is_file() and p.suffix.lower() in (".exe", ".msi")
+        if p.is_file() and p.suffix.lower() in (".exe", ".msi", ".inf")
     ]
-    if not candidates:
-        return None
-    for p in candidates:
-        low = p.name.lower()
-        if "zebra" in low or "cdc" in low:
-            return p
-    return candidates[0]
+    zips = [p for p in sorted(drivers_dir.iterdir()) if p.is_file() and p.suffix.lower() == ".zip"]
+    for zp in zips:
+        dest = drivers_dir / "_extracted" / zp.stem
+        if not direct and not dest.is_dir():
+            try:
+                extract_driver_zip(zp, dest)
+            except (OSError, zipfile.BadZipFile, ValueError):
+                continue
+
+    return _pick_best_installer(_scan_driver_dir(drivers_dir))
 
 
-def install_driver_gui(app_dir: Path) -> tuple[bool, str]:
-    """Chạy thẳng bộ cài driver Zebra với quyền Admin (không mở trùng app)."""
+def _find_iss_response_file(installer: Path, drivers_dir: Path) -> Path | None:
+    for folder in (installer.parent, drivers_dir):
+        if not folder.is_dir():
+            continue
+        iss_files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".iss")
+        if iss_files:
+            return iss_files[0]
+    return None
+
+
+def download_driver_package(url: str, app_dir: Path) -> tuple[bool, Path | str]:
+    """Tải gói driver Zebra (.exe/.msi/.zip) trực tiếp từ URL về drivers/."""
+    clean_url = url.strip()
+    if not clean_url:
+        return False, "Chưa nhập link tải driver."
+    parsed = urllib.parse.urlparse(clean_url)
+    if parsed.scheme not in ("http", "https"):
+        return False, "Link tải driver phải bắt đầu bằng http:// hoặc https://."
+
+    fname = Path(urllib.parse.unquote(parsed.path)).name or "zebra_driver_package.exe"
+    if Path(fname).suffix.lower() not in (".exe", ".msi", ".zip"):
+        return False, "Link tải driver phải trỏ tới file .exe, .msi hoặc .zip."
+
+    drivers_dir = app_dir / DRIVERS_DIR_NAME
+    drivers_dir.mkdir(parents=True, exist_ok=True)
+    target = drivers_dir / fname
+    part = target.with_suffix(target.suffix + ".part")
+
+    try:
+        req = urllib.request.Request(clean_url, headers={"User-Agent": "Mozilla/5.0 CCCDScanner/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp, part.open("wb") as out:
+            shutil.copyfileobj(resp, out)
+        os.replace(part, target)
+    except Exception as exc:
+        try:
+            if part.exists():
+                part.unlink()
+        except OSError:
+            pass
+        return False, f"Không tải được driver: {exc}"
+
+    if target.suffix.lower() == ".zip":
+        try:
+            extracted = extract_driver_zip(target, drivers_dir / "_extracted" / target.stem)
+        except Exception as exc:
+            return False, f"Đã tải nhưng lỗi giải nén zip: {exc}"
+        best = _pick_best_installer(extracted)
+        if best is None:
+            return False, f"File zip đã tải ({target.name}) không chứa .exe/.msi/.inf."
+        return True, best
+    return True, target
+
+
+def install_driver_gui(app_dir: Path, download_url: str = "") -> tuple[bool, str]:
+    """Tự giải nén/tải (nếu có URL) và cài driver Zebra với quyền Admin."""
     if not is_windows():
         return False, "Chỉ hỗ trợ cài driver trên Windows."
     installer = find_driver_installer(app_dir)
+    if installer is None and download_url.strip():
+        ok_dl, dl_res = download_driver_package(download_url.strip(), app_dir)
+        if not ok_dl:
+            return False, str(dl_res)
+        installer = dl_res if isinstance(dl_res, Path) else find_driver_installer(app_dir)
     if installer is None:
-        return False, "Chưa thấy bộ cài driver (.exe/.msi) trong thư mục drivers/."
+        return (
+            False,
+            "Chưa có bộ cài driver trong drivers/ (hỗ trợ .exe/.msi/.inf/.zip). "
+            "Bạn có thể dán link tải trực tiếp trong Cấu hình hoặc bấm 'Trang tải Driver Zebra'.",
+        )
 
-    if installer.suffix.lower() == ".msi":
+    drivers_dir = app_dir / DRIVERS_DIR_NAME
+    ext = installer.suffix.lower()
+    if ext == ".msi":
         exe = "msiexec.exe"
         params = f'/i "{installer}" /qn /norestart'
         cmd = ["msiexec", "/i", str(installer), "/qn", "/norestart"]
+        interactive_cmd = ["msiexec", "/i", str(installer)]
+    elif ext == ".inf":
+        exe = "pnputil.exe"
+        params = f'/add-driver "{installer}" /install'
+        cmd = ["pnputil", "/add-driver", str(installer), "/install"]
+        interactive_cmd = cmd
     else:
+        iss = _find_iss_response_file(installer, drivers_dir)
+        if iss is not None:
+            params = f'-s -f1"{iss}"'
+            cmd = [str(installer), "-s", f'-f1"{iss}"']
+        else:
+            params = "/s"
+            cmd = [str(installer), "/s"]
         exe = str(installer)
-        params = '/s /v"/qn /norestart"'
-        cmd = [str(installer), "/s", '/v"/qn /norestart"']
+        interactive_cmd = [str(installer)]
 
     if not is_admin():
         try:
@@ -289,7 +437,13 @@ def install_driver_gui(app_dir: Path) -> tuple[bool, str]:
             check=False,
         )
         if result.returncode in (0, 3010):
-            return True, "Đã cài đặt Zebra USB CDC Driver thành công."
+            return True, f"Đã cài đặt {installer.name} thành công."
+        if ext == ".exe":
+            subprocess.Popen(interactive_cmd, cwd=str(installer.parent))
+            return True, (
+                f"Cài im lặng trả mã {result.returncode} (thường thiếu file .iss) — "
+                f"đã mở trình cài {installer.name} để bạn bấm Next thủ công."
+            )
         return False, f"Cài đặt thất bại (mã lỗi {result.returncode})."
     except Exception as exc:
         return False, f"Lỗi khi cài đặt driver: {exc}"
@@ -380,9 +534,107 @@ def list_serial_ports_info() -> list[dict[str, Any]]:
     return items
 
 
+def detect_com2key_processes() -> list[str]:
+    """Phát hiện tiến trình Zebra Com2Key Utility đang chạy trên Windows (chiếm độc quyền cổng COM)."""
+    if not is_windows():
+        return []
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+        found: list[str] = []
+        for row in csv.reader((result.stdout or "").splitlines()):
+            if not row:
+                continue
+            name = row[0].strip()
+            if "com2key" in name.lower() and name not in found:
+                found.append(name)
+        return sorted(found)
+    except Exception:
+        return []
+
+
 # ---------------------------------------------------------------------------
 # Gõ chuyển tiếp sang Web / App khác (thay thế Zebra Com2Key Utility)
 # ---------------------------------------------------------------------------
+
+
+def kill_com2key_processes() -> tuple[bool, str]:
+    """Tắt các tiến trình Zebra Com2Key Utility đang chiếm cổng COM trên Windows."""
+    if not is_windows():
+        return False, "Chỉ hỗ trợ tắt Zebra Com2Key trên Windows."
+    procs = detect_com2key_processes()
+    if not procs:
+        return True, "Không thấy tiến trình Zebra Com2Key nào đang chạy."
+    killed: list[str] = []
+    errors: list[str] = []
+    for name in procs:
+        try:
+            res = subprocess.run(
+                ["taskkill", "/F", "/IM", name],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=10,
+                check=False,
+            )
+            if res.returncode == 0:
+                killed.append(name)
+            else:
+                errors.append(f"{name} (mã {res.returncode})")
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+    if killed and not errors:
+        return True, f"Đã tắt: {', '.join(killed)}."
+    if killed:
+        return False, f"Đã tắt {', '.join(killed)}; lỗi: {', '.join(errors)}."
+    return False, f"Không tắt được: {', '.join(errors)}."
+
+
+def get_foreground_window_title() -> str:
+    """Lấy tiêu đề cửa sổ đang focus trên Windows để tự nhận diện tab TivaCloud."""
+    if not is_windows():
+        return ""
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        length = int(user32.GetWindowTextLengthW(hwnd))
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        return buf.value.strip()
+    except Exception:
+        return ""
+
+
+def resolve_scan_actions(
+    scan_mode: str,
+    keywords: str,
+    fg_title: str,
+    forward_enabled: bool = True,
+) -> tuple[bool, bool]:
+    """Trả về (should_forward_to_web, should_export_word) theo chế độ quét."""
+    mode = (scan_mode or "auto").strip().lower()
+    if mode == "word":
+        return False, True
+    if mode == "web":
+        return True, False
+    if mode == "both":
+        return True, True
+    # auto: đang đứng ở tab khớp từ khóa TivaCloud -> chỉ gõ sang web, ngược lại chỉ xuất Word
+    title_low = (fg_title or "").lower()
+    kw_list = [k.strip().lower() for k in (keywords or "").split(",") if k.strip()]
+    if forward_enabled and title_low and any(k in title_low for k in kw_list):
+        return True, False
+    return False, True
 
 
 def send_text_as_keystrokes(text: str, press_enter: bool = True) -> bool:
@@ -501,12 +753,19 @@ def clean_raw_text(raw_text: str) -> str:
     return raw_text.replace("\ufeff", "").replace("\x00", "").strip()
 
 
-def read_scan(ser: Any, idle_flush_seconds: float = IDLE_FLUSH_SECONDS) -> str | None:
-    """Đọc trọn 1 lần quét: kết thúc khi gặp CR/LF hoặc im lặng quá idle_flush_seconds."""
+def read_scan(
+    ser: Any,
+    idle_flush_seconds: float = IDLE_FLUSH_SECONDS,
+    stop_event: threading.Event | None = None,
+    max_bytes: int = MAX_SCAN_BYTES,
+) -> str | None:
+    """Đọc trọn 1 lần quét: kết thúc khi gặp CR/LF, im lặng, stop_event, hoặc chạm max_bytes."""
     buf = bytearray()
     last_rx_time: float | None = None
 
     while True:
+        if stop_event is not None and stop_event.is_set():
+            return None
         waiting = getattr(ser, "in_waiting", 0) or 0
         chunk = ser.read(waiting if waiting > 0 else 1)
         if chunk:
@@ -517,7 +776,11 @@ def read_scan(ser: Any, idle_flush_seconds: float = IDLE_FLUSH_SECONDS) -> str |
                         text = clean_raw_text(buf.decode("utf-8", errors="replace"))
                         return text or None
                     continue
-                buf.append(b)
+                if len(buf) < max_bytes:
+                    buf.append(b)
+                else:
+                    text = clean_raw_text(buf.decode("utf-8", errors="replace"))
+                    return text or None
             last_rx_time = now
         else:
             if buf and last_rx_time is not None:
@@ -556,81 +819,97 @@ def _extract_zxing_result(
     return None
 
 
+def _zxing_decode(
+    img: Any,
+    scale: float = 1.0,
+    offset_x: int = 0,
+    offset_y: int = 0,
+) -> tuple[str, list[tuple[int, int]] | None] | None:
+    if zxingcpp is None:
+        return None
+    return _extract_zxing_result(
+        zxingcpp.read_barcodes(
+            img,
+            formats=zxingcpp.BarcodeFormat.QRCode,
+            try_rotate=True,
+            try_downscale=True,
+        ),
+        scale=scale,
+        offset_x=offset_x,
+        offset_y=offset_y,
+    )
+
+
 def decode_qr_from_frame(
     frame: Any,
     cv_detector: Any | None = None,
 ) -> tuple[str, list[tuple[int, int]] | None]:
-    """Giải mã QR CCCD mật độ cao: ưu tiên zxing-cpp + CLAHE + crop, fallback OpenCV."""
+    """Giải mã QR CCCD mật độ cao (theo pipeline bản web ổn định): zxing-cpp + CLAHE + INTER_CUBIC + fallback OpenCV an toàn."""
     gray = None
+    clahe_img = None
     if zxingcpp is not None:
-        qr_fmt = zxingcpp.BarcodeFormat.QRCode
-        found = _extract_zxing_result(
-            zxingcpp.read_barcodes(frame, formats=qr_fmt, try_rotate=True, try_downscale=True)
-        )
+        # Pass 1: zxing-cpp trực tiếp trên frame gốc BGR
+        found = _zxing_decode(frame)
         if found is not None:
             return found
 
+        # Pass 2: zxing-cpp trên ảnh xám cân bằng tương phản CLAHE (chống lóa bóng ép plastic CCCD)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if len(frame.shape) == 3 else frame
         clahe_img = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
-        found = _extract_zxing_result(
-            zxingcpp.read_barcodes(clahe_img, formats=qr_fmt, try_rotate=True, try_downscale=True)
-        )
+        found = _zxing_decode(clahe_img)
         if found is not None:
             return found
 
+        # Pass 3: phóng to 1.5x (INTER_CUBIC) vùng trung tâm 60% của ảnh CLAHE
         h, w = clahe_img.shape[:2]
         x1, y1 = int(w * 0.2), int(h * 0.2)
         x2, y2 = int(w * 0.8), int(h * 0.8)
         crop = clahe_img[y1:y2, x1:x2]
         if crop.size > 0:
             enlarged = cv2.resize(crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
-            found = _extract_zxing_result(
-                zxingcpp.read_barcodes(enlarged, formats=qr_fmt, try_rotate=True, try_downscale=True),
-                scale=1.5,
-                offset_x=x1,
-                offset_y=y1,
-            )
+            found = _zxing_decode(enlarged, scale=1.5, offset_x=x1, offset_y=y1)
             if found is not None:
                 return found
 
+    # Pass 4: Fallback OpenCV detectAndDecode trên frame gốc (bọc try/except chống crash OpenCV 5.1.0)
     detector = cv_detector or cv2.QRCodeDetector()
-    raw_text, points, _ = detector.detectAndDecode(frame)
+    try:
+        raw_text, points, _ = detector.detectAndDecode(frame)
+    except Exception:
+        raw_text, points = "", None
     pts_list: list[tuple[int, int]] | None = None
     if points is not None and len(points) > 0:
         pts_list = [(int(p[0]), int(p[1])) for p in points[0]]
     if raw_text:
         return clean_raw_text(raw_text), pts_list
 
+    # Pass 5: Cắt vùng bbox quanh pts_list có lề rộng (pad=28), phóng 2x INTER_CUBIC rồi thử zxing-cpp & OpenCV + OTSU
     if pts_list:
         h, w = frame.shape[:2]
         xs = [p[0] for p in pts_list]
         ys = [p[1] for p in pts_list]
-        pad = 24
+        pad = 28
         x1, y1 = max(0, min(xs) - pad), max(0, min(ys) - pad)
         x2, y2 = min(w, max(xs) + pad), min(h, max(ys) + pad)
         if x2 > x1 and y2 > y1:
             if gray is None:
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if len(frame.shape) == 3 else frame
-            enlarged = cv2.resize(gray[y1:y2, x1:x2], None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
-            if zxingcpp is not None:
-                found = _extract_zxing_result(
-                    zxingcpp.read_barcodes(
-                        enlarged,
-                        formats=zxingcpp.BarcodeFormat.QRCode,
-                        try_rotate=True,
-                        try_downscale=True,
-                    ),
-                    scale=2.0,
-                    offset_x=x1,
-                    offset_y=y1,
-                )
-                if found is not None:
-                    return found
-            _, thresh = cv2.threshold(enlarged, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-            for candidate in (enlarged, thresh):
-                decoded, _, _ = detector.detectAndDecode(candidate)
-                if decoded:
-                    return clean_raw_text(decoded), pts_list
+            if clahe_img is None:
+                clahe_img = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+            for src_img in (clahe_img, gray):
+                enlarged = cv2.resize(src_img[y1:y2, x1:x2], None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                if zxingcpp is not None:
+                    found = _zxing_decode(enlarged, scale=2.0, offset_x=x1, offset_y=y1)
+                    if found is not None:
+                        return found
+                _, thresh = cv2.threshold(enlarged, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                for candidate in (enlarged, thresh):
+                    try:
+                        decoded, _, _ = detector.detectAndDecode(candidate)
+                    except Exception:
+                        decoded = ""
+                    if decoded:
+                        return clean_raw_text(decoded), pts_list
 
     return "", pts_list
 
@@ -646,7 +925,9 @@ def format_date(date_str: str) -> str:
 
 def clean_filename(name: str) -> str:
     cleaned = re.sub(r'[\\/*?:"<>|]', "", name)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if len(cleaned) > 80:
+        cleaned = cleaned[:80].rstrip(" .")
     return cleaned or "KhachHang"
 
 
@@ -657,7 +938,7 @@ def parse_cccd_qr(raw_data: str, now: datetime | None = None) -> dict[str, str] 
     if not cleaned:
         return None
     parts = [p.strip() for p in cleaned.split("|")]
-    if len(parts) < 7:
+    if len(parts) < 7 or not parts[0] or not parts[2]:
         return None
 
     current = now or datetime.now()
@@ -773,9 +1054,6 @@ def inspect_template_file(template_path: Path) -> dict[str, Any]:
 
 
 def log_scan_csv(output_dir: Path, context: dict[str, str], output_file: Path) -> tuple[bool, str | None]:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = output_dir / CSV_LOG_NAME
-    file_exists = csv_path.exists()
     headers = [
         "thoi_gian_quet",
         "so_cccd",
@@ -806,11 +1084,15 @@ def log_scan_csv(output_dir: Path, context: dict[str, str], output_file: Path) -
         "file_hop_dong": rel_path,
     }
     try:
-        with csv_path.open("a", encoding="utf-8-sig", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=headers)
-            if not file_exists:
-                writer.writeheader()
-            writer.writerow(row)
+        with _CSV_LOCK:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            csv_path = output_dir / CSV_LOG_NAME
+            file_exists = csv_path.exists()
+            with csv_path.open("a", encoding="utf-8-sig", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=headers)
+                if not file_exists:
+                    writer.writeheader()
+                writer.writerow(row)
         return True, None
     except PermissionError:
         return False, f"Không ghi được {CSV_LOG_NAME} (file đang mở trong Excel — phiếu Word vẫn đã xuất)."
@@ -900,13 +1182,90 @@ def compute_stats(output_dir: Path) -> dict[str, int]:
     return {"today": today_count, "total": len(rows)}
 
 
+def delete_history_entry(output_dir: Path, target_row: dict[str, str]) -> tuple[bool, str]:
+    """Xóa 1 dòng trong lich_su_quet.csv và xóa kèm file Word (+ thư mục khách nếu rỗng)."""
+    csv_path = output_dir / CSV_LOG_NAME
+    key = (
+        str(target_row.get("thoi_gian_quet") or ""),
+        str(target_row.get("so_cccd") or ""),
+        str(target_row.get("file_hop_dong") or ""),
+    )
+    rel = key[2].strip()
+    out_root = output_dir.resolve()
+    candidate: Path | None = None
+    if rel:
+        candidate = (output_dir / rel).resolve()
+        if not candidate.is_relative_to(out_root):
+            return False, "Từ chối xóa: đường dẫn file nằm ngoài thư mục output."
+
+    with _CSV_LOCK:
+        if csv_path.is_file():
+            try:
+                with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+                    reader = csv.DictReader(f)
+                    fieldnames = list(reader.fieldnames or [])
+                    rows = list(reader)
+                removed = False
+                kept: list[dict[str, str]] = []
+                for r in rows:
+                    rkey = (
+                        str(r.get("thoi_gian_quet") or ""),
+                        str(r.get("so_cccd") or ""),
+                        str(r.get("file_hop_dong") or ""),
+                    )
+                    if not removed and rkey == key:
+                        removed = True
+                        continue
+                    kept.append(r)
+                if removed and fieldnames:
+                    with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
+                        writer = csv.DictWriter(f, fieldnames=fieldnames)
+                        writer.writeheader()
+                        writer.writerows(kept)
+            except PermissionError:
+                return False, f"Không ghi được {CSV_LOG_NAME} (đóng Excel rồi thử lại)."
+            except OSError as exc:
+                return False, f"Lỗi cập nhật CSV: {exc}"
+
+    if candidate is not None:
+        try:
+            if candidate.is_file():
+                candidate.unlink()
+            parent = candidate.parent
+            if parent != out_root and parent.is_dir() and not any(parent.iterdir()):
+                parent.rmdir()
+        except OSError as exc:
+            return False, f"Đã xóa dòng lịch sử nhưng không xóa được file ({exc})."
+
+    return True, "Đã xóa phiếu khỏi lịch sử và thư mục output."
+
+
+def clear_all_history(output_dir: Path) -> tuple[bool, str]:
+    """Xóa toàn bộ lich_su_quet.csv và mọi file/thư mục con trong output/ (giữ lại thư mục output)."""
+    with _CSV_LOCK:
+        if not output_dir.exists():
+            return True, "Thư mục output đang trống."
+        errors: list[str] = []
+        for item in list(output_dir.iterdir()):
+            try:
+                if item.is_dir():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+            except OSError as exc:
+                errors.append(f"{item.name}: {exc}")
+    if errors:
+        return False, "Một số mục không xóa được: " + "; ".join(errors)
+    return True, "Đã xóa toàn bộ lịch sử và file trong thư mục output."
+
+
 # ---------------------------------------------------------------------------
 # Trạng thái ứng dụng & Worker Threads
 # ---------------------------------------------------------------------------
 
 
 class AppState:
-    """Quản lý trạng thái dùng chung giữa HTTP server, thread máy quét và thread camera."""
+    """Quản lý trạng thái dùng chung giữa Desktop GUI, thread máy quét và thread camera."""
 
     def __init__(self, app_dir: Path) -> None:
         self.app_dir = app_dir
@@ -932,7 +1291,7 @@ class AppState:
         self.last_scan_seq: int = 0
         self.stats_cache_key: tuple[str, int, int, str] | None = None
         self.stats_cache_value: dict[str, int] = {"today": 0, "total": 0}
-        self.logs: deque[dict[str, str]] = deque(maxlen=15)
+        self.logs: deque[dict[str, str]] = deque(maxlen=50)
         self.add_log("Ứng dụng đã sẵn sàng.", "info")
 
     def compute_stats_cached(self, output_dir: Path) -> dict[str, int]:
@@ -969,6 +1328,10 @@ class AppState:
         with self.lock:
             self.logs.appendleft(entry)
 
+    def clear_logs(self) -> None:
+        with self.lock:
+            self.logs.clear()
+
     def get_paths(self) -> tuple[Path, Path]:
         with self.lock:
             cfg = dict(self.config)
@@ -993,6 +1356,8 @@ class AppState:
                 "auto_open_word": bool(self.config.get("auto_open_word", True)),
                 "auto_start_scanner": bool(self.config.get("auto_start_scanner", True)),
                 "sound_on_scan": bool(self.config.get("sound_on_scan", True)),
+                "scan_mode": str(self.config.get("scan_mode") or "auto"),
+                "web_window_keywords": str(self.config.get("web_window_keywords") or "tiva, tivacloud"),
                 "stats": stats,
                 "scanner": {
                     "running": self.scanner_thread is not None and self.scanner_thread.is_alive(),
@@ -1027,13 +1392,17 @@ class AppState:
             self.add_log(f"Không tìm thấy file mẫu: {template_path.name}", "err")
             return None
 
-        saved = create_contract(
-            raw_text,
-            template_path=template_path,
-            output_dir=output_dir,
-            auto_open_word=auto_open,
-            write_csv=False,
-        )
+        try:
+            saved = create_contract(
+                raw_text,
+                template_path=template_path,
+                output_dir=output_dir,
+                auto_open_word=auto_open,
+                write_csv=False,
+            )
+        except Exception as exc:
+            self.add_log(f"Lỗi xuất Word ({template_path.name}): {exc}", "err")
+            return None
         if saved is None:
             self.add_log(f"Không thể xuất phiếu cho {context['ho_ten']}", "err")
             return None
@@ -1093,6 +1462,7 @@ class AppState:
     def _scanner_loop(self) -> None:
         last_scan: tuple[str, float] | None = None
         shown_non_cdc = False
+        last_err_msg: str | None = None
 
         while not self.scanner_stop_event.is_set():
             with self.lock:
@@ -1103,6 +1473,8 @@ class AppState:
             forward_to_keyboard = bool(cfg.get("forward_to_keyboard", True))
             forward_press_enter = bool(cfg.get("forward_press_enter", True))
             auto_open_word = bool(cfg.get("auto_open_word", True))
+            scan_mode = str(cfg.get("scan_mode") or "auto")
+            web_keywords = str(cfg.get("web_window_keywords") or "tiva, tivacloud")
 
             port = find_zebra_com_port(preferred_port)
             if not port:
@@ -1132,19 +1504,30 @@ class AppState:
                 continue
 
             shown_non_cdc = False
-            with self.lock:
-                self.scanner_state = "connected"
-                self.scanner_port = port
-                self.scanner_wait_count = 0
-                self.scanner_message = f"Đang lắng nghe {port} (baud {baud_rate})..."
-            self.add_log(f"Đã kết nối cổng {port}.", "ok")
-
             try:
                 with serial.Serial(port, baud_rate, timeout=0.05) as ser:
+                    last_err_msg = None
+                    with self.lock:
+                        self.scanner_state = "connected"
+                        self.scanner_port = port
+                        self.scanner_wait_count = 0
+                        self.scanner_message = f"Đang lắng nghe {port} (baud {baud_rate})..."
+                    self.add_log(f"Đã kết nối cổng {port}.", "ok")
+
                     while not self.scanner_stop_event.is_set():
-                        raw_text = read_scan(ser)
+                        raw_text = read_scan(ser, stop_event=self.scanner_stop_event)
                         if not raw_text:
                             continue
+
+                        # Đọc lại config trực tiếp mỗi lần quét để đổi chế độ/tùy chọn có hiệu lực ngay
+                        with self.lock:
+                            live_cfg = dict(self.config)
+                        debounce_seconds = float(live_cfg.get("debounce_seconds", DEBOUNCE_SECONDS))
+                        forward_to_keyboard = bool(live_cfg.get("forward_to_keyboard", True))
+                        forward_press_enter = bool(live_cfg.get("forward_press_enter", True))
+                        auto_open_word = bool(live_cfg.get("auto_open_word", True))
+                        scan_mode = str(live_cfg.get("scan_mode") or "auto")
+                        web_keywords = str(live_cfg.get("web_window_keywords") or "tiva, tivacloud")
 
                         now_mono = time.monotonic()
                         ctx = parse_cccd_qr(raw_text)
@@ -1157,12 +1540,24 @@ class AppState:
                             continue
                         last_scan = (dedup_key, now_mono)
 
-                        if forward_to_keyboard:
+                        fg_title = get_foreground_window_title() if scan_mode == "auto" else ""
+                        do_forward, do_word = resolve_scan_actions(
+                            scan_mode, web_keywords, fg_title, forward_enabled=forward_to_keyboard
+                        )
+                        if do_forward:
                             if send_text_as_keystrokes(raw_text, press_enter=forward_press_enter):
-                                self.add_log("Đã gõ chuyển tiếp dữ liệu sang Web/App đang mở.", "info")
-                                if auto_open_word and ctx is not None:
+                                label = f" ({fg_title[:28]})" if fg_title else ""
+                                self.add_log(f"Đã gõ chuyển tiếp sang Web/Tiva{label}.", "info")
+                                if do_word and auto_open_word and ctx is not None:
                                     time.sleep(0.2)
+                            elif is_windows():
+                                self.add_log(
+                                    "Không gõ chuyển tiếp được (cửa sổ đích có thể đang chạy quyền Admin).",
+                                    "warn",
+                                )
 
+                        if not do_word:
+                            continue
                         if ctx is None:
                             self.add_log("Đã nhận mã không phải QR CCCD.", "warn")
                             continue
@@ -1171,11 +1566,25 @@ class AppState:
             except Exception as exc:
                 if self.scanner_stop_event.is_set():
                     break
+                err_low = f"{type(exc).__name__} {exc}".lower()
+                is_busy = isinstance(exc, PermissionError) or any(
+                    tok in err_low
+                    for tok in ("access is denied", "permissionerror", "resource busy", "being used")
+                )
+                if is_busy:
+                    msg = (
+                        f"Cổng {port} đang bị chiếm (thường do Zebra Com2Key Utility đang bật). "
+                        "Hãy TẮT Zebra Com2Key — app đã có sẵn Com2Key nội bộ."
+                    )
+                else:
+                    msg = f"Mất kết nối {port}: {exc}. Đang thử lại..."
                 with self.lock:
                     self.scanner_state = "error"
                     self.scanner_port = None
-                    self.scanner_message = f"Mất kết nối {port}: {exc}. Đang thử lại..."
-                self.add_log(f"Mất kết nối {port}: {exc}", "err")
+                    self.scanner_message = msg
+                if msg != last_err_msg:
+                    self.add_log(msg, "err")
+                    last_err_msg = msg
                 self.scanner_stop_event.wait(RECONNECT_INTERVAL_SECONDS)
 
         with self.lock:
@@ -1190,12 +1599,43 @@ class AppState:
         with self.lock:
             if self.camera_thread is not None and self.camera_thread.is_alive():
                 return True, "Camera đang chạy."
+
+        # Mở camera trên main thread để macOS AVFoundation bật hộp thoại quyền; Windows ưu tiên DirectShow
+        cap: Any = None
+        backends = (cv2.CAP_DSHOW, cv2.CAP_ANY) if is_windows() else (cv2.CAP_ANY,)
+        for idx in (0, 1):
+            for backend in backends:
+                candidate = cv2.VideoCapture(idx, backend)
+                if candidate.isOpened():
+                    cap = candidate
+                    break
+                candidate.release()
+            if cap is not None:
+                break
+
+        if cap is None:
+            if sys.platform == "darwin":
+                msg = (
+                    "Không mở được camera trên macOS (bị từ chối quyền Camera).\n"
+                    "Vào Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Camera và bật quyền cho Terminal/app, "
+                    "hoặc chạy: tccutil reset Camera"
+                )
+            else:
+                msg = "Không mở được camera (kiểm tra quyền Camera hoặc thiết bị webcam)."
+            with self.lock:
+                self.camera_running = False
+                self.camera_error = True
+                self.camera_message = msg
+            self.add_log("Không mở được camera (kiểm tra quyền Camera).", "err")
+            return False, msg
+
+        with self.lock:
             self.camera_stop_event.clear()
             self.camera_running = True
             self.camera_error = False
             self.camera_message = "Đang khởi động camera..."
             self.latest_jpeg = None
-            self.camera_thread = threading.Thread(target=self._camera_loop, daemon=True)
+            self.camera_thread = threading.Thread(target=self._camera_loop, args=(cap,), daemon=True)
             self.camera_thread.start()
         self.add_log("Đã bật camera quét thử QR.", "info")
         return True, "OK"
@@ -1215,22 +1655,14 @@ class AppState:
             self.camera_message = "Camera đang tắt."
         self.add_log("Đã tắt camera.", "info")
 
-    def _camera_loop(self) -> None:
-        cap = cv2.VideoCapture(0)
-        if not cap.isOpened():
-            with self.lock:
-                self.camera_running = False
-                self.camera_error = True
-                self.camera_message = "Không mở được camera (kiểm tra quyền Camera cho Terminal)."
-            self.add_log("Không mở được camera.", "err")
-            return
-
+    def _camera_loop(self, cap: Any) -> None:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
         cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)
 
         detector = cv2.QRCodeDetector()
         last_scan: tuple[str, float] | None = None
+        last_invalid_log_time = 0.0
         last_decode_time = 0.0
         cached_pts: list[tuple[int, int]] | None = None
         cached_label: str = ""
@@ -1248,10 +1680,13 @@ class AppState:
                     continue
 
                 now_mono = time.monotonic()
-                # Chỉ chạy decode mỗi 0.12s (~8 lần/giây) để giảm mạnh tải CPU
-                if (now_mono - last_decode_time) >= 0.12:
+                # Chỉ chạy decode mỗi 0.14s (~7 lần/giây) để bắt nhanh khoảnh khắc nét mà vẫn nhẹ UI
+                if (now_mono - last_decode_time) >= 0.14:
                     last_decode_time = now_mono
-                    raw_text, pts = decode_qr_from_frame(frame, detector)
+                    try:
+                        raw_text, pts = decode_qr_from_frame(frame, detector)
+                    except Exception:
+                        raw_text, pts = "", None
                     if pts or raw_text:
                         cached_pts = pts
                         cached_until = now_mono + 0.45
@@ -1260,6 +1695,12 @@ class AppState:
                         if ctx is None:
                             cached_label = "QR khong dung dinh dang CCCD"
                             cached_color = (0, 0, 255)
+                            if (now_mono - last_invalid_log_time) >= 3.0:
+                                last_invalid_log_time = now_mono
+                                self.add_log(
+                                    f"Camera đọc được QR nhưng không phải CCCD: {raw_text[:45]}",
+                                    "warn",
+                                )
                         else:
                             with self.lock:
                                 debounce_seconds = float(
@@ -1272,7 +1713,10 @@ class AppState:
                                 or (now_mono - last_scan[1]) >= debounce_seconds
                             ):
                                 last_scan = (cccd_id, now_mono)
-                                self.process_qr_payload(raw_text, source="Camera")
+                                try:
+                                    self.process_qr_payload(raw_text, source="Camera")
+                                except Exception as exc:
+                                    self.add_log(f"Lỗi xuất phiếu từ Camera: {exc}", "err")
                             cached_label = f"OK: {cccd_id}"
                             cached_color = (0, 200, 0)
                     elif pts:
@@ -1300,7 +1744,8 @@ class AppState:
                             2,
                         )
 
-                encoded_ok, buffer = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                preview = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+                encoded_ok, buffer = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
                 if encoded_ok:
                     with self.frame_cond:
                         self.latest_jpeg = buffer.tobytes()
@@ -1315,420 +1760,3 @@ class AppState:
                 self.camera_running = False
                 if not self.camera_error:
                     self.camera_message = "Camera đang tắt."
-
-
-# ---------------------------------------------------------------------------
-# HTTP Server & API Endpoints
-# ---------------------------------------------------------------------------
-
-
-def make_handler(
-    state: AppState,
-    ui_dir: Path,
-    shutdown_callback: Callable[[], None] | None = None,
-):
-    class GuiHandler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            return
-
-        def _send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0:
-                return {}
-            return json.loads(self.rfile.read(length).decode("utf-8"))
-
-        def do_GET(self) -> None:  # noqa: N802
-            path = urlparse(self.path).path
-
-            if path in ("/", "/index.html"):
-                html_file = ui_dir / "index.html"
-                if not html_file.is_file():
-                    self._send_json({"error": "Không tìm thấy ui/index.html"}, HTTPStatus.NOT_FOUND)
-                    return
-                body = html_file.read_bytes()
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-
-            if path == "/api/status":
-                self._send_json(state.get_status())
-                return
-
-            if path == "/api/config":
-                with state.lock:
-                    cfg = dict(state.config)
-                tpl_path, _ = state.get_paths()
-                self._send_json(
-                    {
-                        "config": cfg,
-                        "ports": list_serial_ports_info(),
-                        "docx_files": list_docx_files(state.app_dir),
-                        "template_info": inspect_template_file(tpl_path),
-                    }
-                )
-                return
-
-            if path == "/api/ports":
-                with state.lock:
-                    preferred = state.config.get("com_port") or None
-                detected = find_zebra_com_port(preferred)
-                non_cdc, classes = is_zebra_connected_non_cdc()
-                installer = find_driver_installer(state.app_dir)
-                barcode = find_mode_barcode_asset(state.app_dir)
-                self._send_json(
-                    {
-                        "is_windows": is_windows(),
-                        "driver_installed": is_zebra_cdc_driver_installed() if is_windows() else True,
-                        "installer_name": installer.name if installer else None,
-                        "barcode_asset": barcode.name if barcode else None,
-                        "detected_port": detected,
-                        "non_cdc": non_cdc,
-                        "non_cdc_classes": classes,
-                        "ports": list_serial_ports_info(),
-                    }
-                )
-                return
-
-            if path == "/api/history":
-                _, output_dir = state.get_paths()
-                self._send_json({"rows": read_history_rows(output_dir)})
-                return
-
-            if path == "/api/camera/stream":
-                self._serve_mjpeg()
-                return
-
-            self._send_json({"error": "Không tìm thấy endpoint"}, HTTPStatus.NOT_FOUND)
-
-        def do_POST(self) -> None:  # noqa: N802
-            path = urlparse(self.path).path
-
-            try:
-                body = self._read_json()
-            except (ValueError, UnicodeDecodeError):
-                self._send_json({"error": "JSON không hợp lệ."}, HTTPStatus.BAD_REQUEST)
-                return
-
-            if path == "/api/scanner/start":
-                ok, msg = state.start_scanner()
-                self._send_json(
-                    {"ok": ok, "message": msg} if ok else {"error": msg},
-                    HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
-                )
-                return
-
-            if path == "/api/scanner/stop":
-                state.stop_scanner()
-                self._send_json({"ok": True})
-                return
-
-            if path == "/api/camera/start":
-                ok, msg = state.start_camera()
-                self._send_json(
-                    {"ok": ok, "message": msg} if ok else {"error": msg},
-                    HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
-                )
-                return
-
-            if path == "/api/camera/stop":
-                state.stop_camera()
-                self._send_json({"ok": True})
-                return
-
-            if path == "/api/manual-scan":
-                raw = str(body.get("raw_data") or "").strip()
-                if not raw:
-                    self._send_json({"error": "Thiếu dữ liệu QR."}, HTTPStatus.BAD_REQUEST)
-                    return
-                if parse_cccd_qr(raw) is None:
-                    self._send_json(
-                        {"error": "Chuỗi QR không đúng định dạng CCCD (cần ít nhất 7 trường ngăn bởi '|')."},
-                        HTTPStatus.BAD_REQUEST,
-                    )
-                    return
-                saved = state.process_qr_payload(raw, source="Nhập tay")
-                if saved is None:
-                    self._send_json(
-                        {"error": "Không thể xuất file Word (kiểm tra file mẫu trong Cấu hình)."},
-                        HTTPStatus.INTERNAL_SERVER_ERROR,
-                    )
-                    return
-                self._send_json({"ok": True, "file_name": saved.name})
-                return
-
-            if path == "/api/config":
-                try:
-                    baud = int(body.get("baud_rate") or BAUD_RATE)
-                    if baud <= 0:
-                        raise ValueError("Baud rate phải > 0")
-                    debounce = float(body.get("debounce_seconds", DEBOUNCE_SECONDS))
-                    if debounce < 0:
-                        raise ValueError("Thời gian chống quét đúp phải >= 0")
-                except (TypeError, ValueError) as exc:
-                    self._send_json({"error": f"Thông số không hợp lệ: {exc}"}, HTTPStatus.BAD_REQUEST)
-                    return
-
-                new_cfg = {
-                    "com_port": (str(body.get("com_port")).strip() or None) if body.get("com_port") else None,
-                    "baud_rate": baud,
-                    "template_file": str(body.get("template_file") or TEMPLATE_FILE).strip(),
-                    "output_dir": str(body.get("output_dir") or OUTPUT_DIR_NAME).strip(),
-                    "auto_open_word": bool(body.get("auto_open_word", True)),
-                    "debounce_seconds": debounce,
-                    "forward_to_keyboard": bool(body.get("forward_to_keyboard", True)),
-                    "forward_press_enter": bool(body.get("forward_press_enter", True)),
-                    "auto_start_scanner": bool(body.get("auto_start_scanner", True)),
-                    "sound_on_scan": bool(body.get("sound_on_scan", True)),
-                }
-                with state.lock:
-                    old_port = state.config.get("com_port")
-                    old_baud = int(state.config.get("baud_rate") or BAUD_RATE)
-                    was_running = state.scanner_thread is not None and state.scanner_thread.is_alive()
-                    state.config = new_cfg
-                save_config(new_cfg, state.app_dir)
-                restarted = False
-                if was_running and (old_port != new_cfg["com_port"] or old_baud != new_cfg["baud_rate"]):
-                    state.stop_scanner()
-                    state.start_scanner()
-                    restarted = True
-                    state.add_log("Đã lưu cấu hình & tự khởi động lại kết nối cổng COM.", "ok")
-                else:
-                    state.add_log("Đã lưu cấu hình mới vào config.json.", "ok")
-                tpl_path, _ = state.get_paths()
-                self._send_json(
-                    {
-                        "ok": True,
-                        "config": new_cfg,
-                        "restarted": restarted,
-                        "template_info": inspect_template_file(tpl_path),
-                    }
-                )
-                return
-
-            if path == "/api/config/reset":
-                new_cfg = dict(DEFAULT_CONFIG)
-                with state.lock:
-                    old_port = state.config.get("com_port")
-                    old_baud = int(state.config.get("baud_rate") or BAUD_RATE)
-                    was_running = state.scanner_thread is not None and state.scanner_thread.is_alive()
-                    state.config = new_cfg
-                save_config(new_cfg, state.app_dir)
-                if was_running and (old_port != new_cfg["com_port"] or old_baud != new_cfg["baud_rate"]):
-                    state.stop_scanner()
-                    state.start_scanner()
-                state.add_log("Đã khôi phục cấu hình mặc định.", "info")
-                tpl_path, _ = state.get_paths()
-                self._send_json(
-                    {
-                        "ok": True,
-                        "config": new_cfg,
-                        "template_info": inspect_template_file(tpl_path),
-                    }
-                )
-                return
-
-            if path == "/api/reexport":
-                if body.get("use_last"):
-                    with state.lock:
-                        record = dict(state.last_scan["context"]) if state.last_scan else None
-                else:
-                    record = body if isinstance(body, dict) else None
-                if not record or not str(record.get("so_cccd") or "").strip():
-                    self._send_json({"error": "Không có dữ liệu khách hàng để xuất lại."}, HTTPStatus.BAD_REQUEST)
-                    return
-                payload = build_qr_payload_from_record(record)
-                if parse_cccd_qr(payload) is None:
-                    self._send_json({"error": "Dữ liệu không đủ trường để xuất lại phiếu."}, HTTPStatus.BAD_REQUEST)
-                    return
-                saved = state.process_qr_payload(payload, source="Xuất lại")
-                if saved is None:
-                    self._send_json(
-                        {"error": "Không thể xuất lại file Word (kiểm tra file mẫu trong Cấu hình)."},
-                        HTTPStatus.INTERNAL_SERVER_ERROR,
-                    )
-                    return
-                self._send_json({"ok": True, "file_name": saved.name})
-                return
-
-            if path == "/api/open":
-                raw_target = str(body.get("path") or "").strip()
-                reveal = bool(body.get("reveal", False))
-                _, output_dir = state.get_paths()
-                out_resolved = output_dir.resolve()
-                app_resolved = state.app_dir.resolve()
-
-                if raw_target == "__output_dir__":
-                    output_dir.mkdir(parents=True, exist_ok=True)
-                    open_file_default(output_dir)
-                    self._send_json({"ok": True})
-                    return
-
-                if raw_target == "__csv_log__":
-                    csv_path = output_dir / CSV_LOG_NAME
-                    if not csv_path.is_file():
-                        self._send_json({"error": "Chưa có file lịch sử lich_su_quet.csv."}, HTTPStatus.NOT_FOUND)
-                        return
-                    open_file_default(csv_path)
-                    self._send_json({"ok": True})
-                    return
-
-                if not raw_target:
-                    self._send_json({"error": "Thiếu đường dẫn cần mở."}, HTTPStatus.BAD_REQUEST)
-                    return
-
-                candidate = Path(raw_target)
-                candidate = (output_dir / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
-
-                in_allowed = candidate.is_relative_to(out_resolved) or candidate.is_relative_to(app_resolved)
-                if not in_allowed:
-                    self._send_json({"error": "Đường dẫn nằm ngoài thư mục cho phép."}, HTTPStatus.FORBIDDEN)
-                    return
-                if not candidate.exists():
-                    self._send_json({"error": f"Không tìm thấy: {candidate.name}"}, HTTPStatus.NOT_FOUND)
-                    return
-
-                try:
-                    if reveal:
-                        reveal_in_file_manager(candidate)
-                    else:
-                        open_file_default(candidate)
-                except Exception as exc:
-                    self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
-                    return
-                self._send_json({"ok": True})
-                return
-
-            if path == "/api/driver/install":
-                ok, msg = install_driver_gui(state.app_dir)
-                state.add_log(msg, "ok" if ok else "err")
-                self._send_json(
-                    {"ok": ok, "message": msg} if ok else {"error": msg},
-                    HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
-                )
-                return
-
-            if path == "/api/assets/barcode":
-                asset = find_mode_barcode_asset(state.app_dir)
-                if asset is None:
-                    self._send_json(
-                        {"error": "Chưa có file mã vạch USB CDC Host trong thư mục assets/."},
-                        HTTPStatus.NOT_FOUND,
-                    )
-                    return
-                try:
-                    open_file_default(asset)
-                except Exception as exc:
-                    self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
-                    return
-                self._send_json({"ok": True, "name": asset.name})
-                return
-
-            if path == "/api/shutdown":
-                self._send_json({"ok": True, "message": "Đang tắt ứng dụng..."})
-                if shutdown_callback is not None:
-                    threading.Timer(0.2, shutdown_callback).start()
-                return
-
-            self._send_json({"error": "Không tìm thấy endpoint"}, HTTPStatus.NOT_FOUND)
-
-        def _serve_mjpeg(self) -> None:
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-            self.end_headers()
-            last_sent: bytes | None = None
-            try:
-                while state.camera_running:
-                    with state.frame_cond:
-                        if state.latest_jpeg is None or state.latest_jpeg is last_sent:
-                            state.frame_cond.wait(timeout=0.5)
-                        frame = state.latest_jpeg
-                    if frame is None or frame is last_sent:
-                        continue
-                    last_sent = frame
-                    self.wfile.write(
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n"
-                        b"Content-Length: " + str(len(frame)).encode("ascii") + b"\r\n\r\n"
-                        + frame + b"\r\n"
-                    )
-                    self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                return
-
-    return GuiHandler
-
-
-def find_free_port(preferred: int = 8765) -> int:
-    for port in (preferred, *range(preferred + 1, preferred + 30)):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Ứng dụng Web GUI quét CCCD - Zebra DS9308.")
-    parser.add_argument("--port", type=int, default=8765, help="Cổng local server (mặc định 8765).")
-    parser.add_argument("--no-browser", action="store_true", help="Không tự mở trình duyệt.")
-    return parser.parse_args()
-
-
-def main() -> None:
-    args = parse_args()
-    app_dir = get_app_dir()
-    ui_dir = get_ui_dir()
-    port = find_free_port(args.port)
-    url = f"http://127.0.0.1:{port}"
-
-    state = AppState(app_dir)
-    server_ref: dict[str, ThreadingHTTPServer] = {}
-
-    def trigger_shutdown() -> None:
-        srv = server_ref.get("server")
-        if srv is not None:
-            srv.shutdown()
-
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(state, ui_dir, trigger_shutdown))
-    server_ref["server"] = server
-
-    print("=== GIAO DIỆN QUÉT CCCD - ZEBRA DS9308 ===")
-    print(f"[INFO] Đang chạy tại: {url}")
-    print("[INFO] Nhấn Ctrl+C hoặc nút 'Tắt ứng dụng' trên giao diện để thoát.")
-
-    if state.config.get("auto_start_scanner", True):
-        state.start_scanner()
-
-    if not args.no_browser:
-        threading.Timer(0.35, lambda: webbrowser.open(url)).start()
-
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\n[THOÁT] Đang dừng máy quét và camera...")
-    finally:
-        state.stop_scanner()
-        state.stop_camera()
-        server.server_close()
-        print("[THOÁT] Đã đóng ứng dụng.")
-
-
-if __name__ == "__main__":
-    main()

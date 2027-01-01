@@ -1,0 +1,45 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt opencv-python zxing-cpp pyinstaller
+
+      - name: Syntax check
+        run: python -m py_compile scanner_core.py scanner_tk.py
+
+      - name: Build ToolQuetCCCD.exe
+        run: |
+          pyinstaller --noconfirm --clean --onefile --noconsole `
+            --name ToolQuetCCCD `
+            --icon=assets/app_icon.ico `
+            --add-data "assets;assets" `
+            --collect-data customtkinter `
+            scanner_tk.py
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToolQuetCCCD-Windows
+          path: |
+            dist/ToolQuetCCCD.exe
+            config.json
+            assets/app_icon.ico
+          if-no-files-found: error

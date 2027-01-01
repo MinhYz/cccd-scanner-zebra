@@ -8,5 +8,10 @@
   "forward_to_keyboard": true,
   "forward_press_enter": true,
   "auto_start_scanner": true,
-  "sound_on_scan": true
+  "sound_on_scan": true,
+  "scan_mode": "word",
+  "web_window_keywords": "tiva, tivacloud",
+  "theme_mode": "dark",
+  "show_welcome": true,
+  "driver_download_url": ""
 }
